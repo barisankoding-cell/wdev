@@ -222,6 +222,10 @@ func handleSecurityCLI(cfg *config.Config, db *store.Store, args []string) {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
+		if err := secMgr.SyncNginxProtection(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "Peringatan sinkronisasi Nginx: %v\n", err)
+		}
+		secMgr.WaitCloudflareSync(ctx)
 		fmt.Printf("✓ IP %s berhasil diblokir (%s).\n", ip, reason)
 
 	case "unblock":
@@ -231,9 +235,11 @@ func handleSecurityCLI(cfg *config.Config, db *store.Store, args []string) {
 		}
 		ip := strings.TrimSpace(args[0])
 		if err := secMgr.UnblockIP(ctx, ip); err != nil {
+			secMgr.WaitCloudflareSync(ctx)
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
+		secMgr.WaitCloudflareSync(ctx)
 		fmt.Printf("✓ Pemblokiran IP %s dicabut.\n", ip)
 
 	case "whitelist":
@@ -273,6 +279,10 @@ func handleSecurityCLI(cfg *config.Config, db *store.Store, args []string) {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				os.Exit(1)
 			}
+			secMgr.WaitCloudflareSync(ctx)
+			if nxErr := secMgr.GetNginxStatus().LastError; nxErr != "" {
+				fmt.Fprintf(os.Stderr, "Peringatan sinkronisasi Nginx: %s\n", nxErr)
+			}
 			fmt.Printf("✓ %s ditambahkan ke whitelist.\n", norm)
 		case "rm", "remove", "delete":
 			if len(args) < 2 {
@@ -300,6 +310,10 @@ func handleSecurityCLI(cfg *config.Config, db *store.Store, args []string) {
 			if _, err := secMgr.UpdatePolicy(ctx, policy); err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				os.Exit(1)
+			}
+			secMgr.WaitCloudflareSync(ctx)
+			if nxErr := secMgr.GetNginxStatus().LastError; nxErr != "" {
+				fmt.Fprintf(os.Stderr, "Peringatan sinkronisasi Nginx: %s\n", nxErr)
 			}
 			fmt.Printf("✓ %s dihapus dari whitelist.\n", norm)
 		default:

@@ -142,12 +142,14 @@ type Manager struct {
 	lastNginxError     string
 	nginxSyncMu        sync.Mutex
 	nginxSyncTimer     *time.Timer
+	nginxApplyMu       sync.Mutex
 	cloudflaredCheckFn func() bool
 	nginxTestReloadFn  func(context.Context) error
 
 	webhookCooldown map[string]time.Time
 	webhookClient   *http.Client
 	cfAPIBaseURL    string
+	cfSyncWG        sync.WaitGroup
 }
 
 // New membuat instance Security Manager baru.
@@ -177,12 +179,14 @@ func New(s *store.Store) *Manager {
 	}
 	m.loadPolicy()
 
-	// Rutin background untuk membersihkan strike kadaluwarsa, IP expired, dan retensi log tiap 5 menit
+	// Rutin background untuk membersihkan strike kadaluwarsa, IP expired, dan retensi log
 	go func() {
-		ticker := time.NewTicker(5 * time.Minute)
+		ticker := time.NewTicker(1 * time.Minute)
 		defer ticker.Stop()
+		ticks := 0
 		for range ticker.C {
-			m.pruneExpired()
+			ticks++
+			m.pruneExpiredWithEvents(ticks%5 == 0)
 		}
 	}()
 
@@ -354,7 +358,7 @@ func (m *Manager) UpdatePolicy(ctx context.Context, next PolicyConfig) (PolicyCo
 		}()
 	}
 
-	m.scheduleNginxSync()
+	_ = m.SyncNginxProtection(ctx)
 
 	return m.RedactedPolicy(), nil
 }
@@ -418,6 +422,10 @@ func (m *Manager) GetMonitorStatus(ctx context.Context) MonitorStatusReport {
 }
 
 func (m *Manager) pruneExpired() {
+	m.pruneExpiredWithEvents(true)
+}
+
+func (m *Manager) pruneExpiredWithEvents(pruneEvents bool) {
 	m.mu.Lock()
 	now := time.Now()
 	for ip, info := range m.strikes {
@@ -426,10 +434,35 @@ func (m *Manager) pruneExpired() {
 		}
 	}
 	retDays := m.policy.RetentionDays
+	watchersRunning := m.watcherCancel != nil
+	fwEnabled := m.firewallEnabled
 	m.mu.Unlock()
 
-	if m.store != nil {
-		_ = m.store.CleanExpiredBlockedIPs()
+	if m.store == nil {
+		return
+	}
+
+	expiredIPs, _ := m.store.CleanExpiredBlockedIPsReturning()
+	if len(expiredIPs) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		for _, ip := range expiredIPs {
+			m.clearIPTrackers(ip)
+			if fwEnabled {
+				_ = m.applyFirewallUnban(ctx, ip)
+			}
+			m.syncCloudflareAccessRule(ctx, ip, "Ban expired", false)
+		}
+		_ = m.SyncNginxProtection(ctx)
+		cancel()
+	} else if watchersRunning {
+		// Rekonsiliasi ringan: bila DB berubah dari luar atau reload sebelumnya gagal,
+		// SyncNginxProtection hanya menyentuh Nginx jika isi file benar-benar berbeda.
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_ = m.SyncNginxProtection(ctx)
+		cancel()
+	}
+
+	if pruneEvents {
 		if retDays <= 0 {
 			retDays = 30
 		}
@@ -677,32 +710,79 @@ func (m *Manager) BlockIP(ctx context.Context, ip, reason string, duration time.
 	return nil
 }
 
-// UnblockIP menghapus pemblokiran IP di database, firewall host, Nginx L7, dan Cloudflare WAF.
-func (m *Manager) UnblockIP(ctx context.Context, ip string) error {
-	ip = strings.TrimSpace(ip)
+func (m *Manager) clearIPTrackers(ip string) {
 	if ip == "" {
-		return nil
+		return
 	}
-	if parsed := net.ParseIP(ip); parsed != nil {
-		ip = parsed.String()
-	}
-
-	if m.store != nil {
-		if err := m.store.DeleteBlockedIP(ip); err != nil {
-			return err
-		}
-	}
-
-	if m.firewallEnabled {
-		_ = m.applyFirewallUnban(ctx, ip)
-	}
-	m.scheduleNginxSync()
-	m.syncCloudflareAccessRule(ctx, ip, "Unblocked by wdev Security Monitor", false)
-
 	m.mu.Lock()
 	delete(m.strikes, ip)
 	m.mu.Unlock()
 
+	m.sshTracker.clearIP(ip)
+	m.nginxTracker.clearIP(ip)
+	m.portTracker.clearIP(ip)
+	m.panel404Tracker.clearIP(ip)
+	m.mailTracker.clearIP(ip)
+}
+
+// WaitCloudflareSync menunggu sinkronisasi Cloudflare WAF yang sedang berjalan selesai.
+func (m *Manager) WaitCloudflareSync(ctx context.Context) {
+	done := make(chan struct{})
+	go func() {
+		m.cfSyncWG.Wait()
+		close(done)
+	}()
+	if ctx == nil {
+		<-done
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+// UnblockIP menghapus pemblokiran IP di database, firewall host, Nginx L7, dan Cloudflare WAF.
+func (m *Manager) UnblockIP(ctx context.Context, ip string) error {
+	rawIP := strings.TrimSpace(ip)
+	if rawIP == "" {
+		return nil
+	}
+	cleanIP := rawIP
+	if parsed := net.ParseIP(rawIP); parsed != nil {
+		cleanIP = parsed.String()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	if m.store != nil {
+		if err := m.store.DeleteBlockedIP(cleanIP); err != nil {
+			return err
+		}
+		if rawIP != cleanIP {
+			_ = m.store.DeleteBlockedIP(rawIP)
+		}
+	}
+
+	m.clearIPTrackers(cleanIP)
+	if rawIP != cleanIP {
+		m.clearIPTrackers(rawIP)
+	}
+
+	var fwErr error
+	if m.firewallEnabled {
+		fwErr = m.applyFirewallUnban(ctx, cleanIP)
+	}
+	nginxErr := m.SyncNginxProtection(ctx)
+	m.syncCloudflareAccessRule(ctx, cleanIP, "Unblocked by wdev Security Monitor", false)
+
+	if nginxErr != nil {
+		return fmt.Errorf("blokir di database dicabut, tetapi sinkronisasi Nginx gagal: %w", nginxErr)
+	}
+	if fwErr != nil {
+		return fmt.Errorf("blokir di database dicabut, tetapi sinkronisasi firewall gagal: %w", fwErr)
+	}
 	return nil
 }
 

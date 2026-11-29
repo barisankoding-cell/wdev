@@ -23,7 +23,17 @@ type FirewallStatus struct {
 type fwExecFn func(ctx context.Context, bin string, args ...string) (string, error)
 
 func defaultExecPriv(ctx context.Context, bin string, args ...string) (string, error) {
-	execCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	return defaultExecPrivTimeout(ctx, 2500*time.Millisecond, bin, args...)
+}
+
+func defaultExecPrivTimeout(ctx context.Context, timeout time.Duration, bin string, args ...string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeout <= 0 {
+		timeout = 2500 * time.Millisecond
+	}
+	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	if os.Geteuid() == 0 {
@@ -42,10 +52,14 @@ func defaultExecPriv(ctx context.Context, bin string, args ...string) (string, e
 }
 
 func (m *Manager) runFirewallCmd(ctx context.Context, bin string, args ...string) (string, error) {
+	return m.runPrivCmdWithTimeout(ctx, 2500*time.Millisecond, bin, args...)
+}
+
+func (m *Manager) runPrivCmdWithTimeout(ctx context.Context, timeout time.Duration, bin string, args ...string) (string, error) {
 	if m.fwExec != nil {
 		return m.fwExec(ctx, bin, args...)
 	}
-	return defaultExecPriv(ctx, bin, args...)
+	return defaultExecPrivTimeout(ctx, timeout, bin, args...)
 }
 
 func (m *Manager) lookPath(bin string) string {

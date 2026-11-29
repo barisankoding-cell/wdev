@@ -155,12 +155,14 @@ func (m *Manager) syncCloudflareAccessRule(ctx context.Context, ip, reason strin
 		return
 	}
 	parsed := net.ParseIP(strings.TrimSpace(ip))
-	if parsed == nil || m.IsWhitelisted(parsed.String()) {
+	if parsed == nil || (block && m.IsWhitelisted(parsed.String())) {
 		return
 	}
 	cleanIP := parsed.String()
 
+	m.cfSyncWG.Add(1)
 	go func(zoneID, token, targetIP, note string, isBlock bool) {
+		defer m.cfSyncWG.Done()
 		base := strings.TrimRight(strings.TrimSpace(m.cfAPIBaseURL), "/")
 		if base == "" {
 			base = "https://api.cloudflare.com/client/v4"

@@ -85,6 +85,34 @@ func (m *Manager) isCloudflaredRunning() bool {
 	return false
 }
 
+func (m *Manager) findSystemctl() string {
+	if p := m.lookPath("systemctl"); p != "" {
+		return p
+	}
+	for _, cand := range []string{"/bin/systemctl", "/usr/bin/systemctl"} {
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return ""
+}
+
+func isNginxProcessRunning() bool {
+	for _, pidPath := range []string{"/run/nginx.pid", "/var/run/nginx.pid"} {
+		if data, err := os.ReadFile(pidPath); err == nil {
+			if pidStr := strings.TrimSpace(string(data)); pidStr != "" {
+				if _, procErr := os.Stat("/proc/" + pidStr); procErr == nil {
+					return true
+				}
+			}
+		}
+	}
+	if out, err := exec.Command("pgrep", "-x", "nginx").Output(); err == nil && len(bytes.TrimSpace(out)) > 0 {
+		return true
+	}
+	return false
+}
+
 func (m *Manager) runNginxTestAndReload(ctx context.Context) error {
 	if m.nginxTestReloadFn != nil {
 		return m.nginxTestReloadFn(ctx)
@@ -102,15 +130,49 @@ func (m *Manager) runNginxTestAndReload(ctx context.Context) error {
 		return fmt.Errorf("biner nginx tidak ditemukan")
 	}
 
-	if out, err := m.runFirewallCmd(ctx, nginxBin, "-t"); err != nil {
+	if out, err := m.runPrivCmdWithTimeout(ctx, 10*time.Second, nginxBin, "-t"); err != nil {
 		return fmt.Errorf("nginx -t gagal: %s", out)
 	}
-	if exec.Command("systemctl", "is-active", "--quiet", "nginx").Run() == nil {
-		if out, err := m.runFirewallCmd(ctx, "systemctl", "reload", "nginx"); err != nil {
+	if systemctlBin := m.findSystemctl(); systemctlBin != "" && exec.Command(systemctlBin, "is-active", "--quiet", "nginx").Run() == nil {
+		if out, err := m.runPrivCmdWithTimeout(ctx, 10*time.Second, systemctlBin, "reload", "nginx"); err != nil {
+			return fmt.Errorf("reload nginx gagal: %s", out)
+		}
+		return nil
+	}
+	if isNginxProcessRunning() {
+		if out, err := m.runPrivCmdWithTimeout(ctx, 10*time.Second, nginxBin, "-s", "reload"); err != nil {
 			return fmt.Errorf("reload nginx gagal: %s", out)
 		}
 	}
 	return nil
+}
+
+func parseNginxBlocklistIPs(content string) map[string]bool {
+	out := make(map[string]bool)
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "deny ") {
+			continue
+		}
+		ipPart := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "deny "), ";"))
+		if ipPart != "" {
+			out[ipPart] = true
+		}
+	}
+	return out
+}
+
+func blocklistAddedEntries(oldContent string, newIPs []string, wantPresent bool) bool {
+	if !wantPresent || len(newIPs) == 0 {
+		return false
+	}
+	oldSet := parseNginxBlocklistIPs(oldContent)
+	for _, ip := range newIPs {
+		if !oldSet[ip] {
+			return true
+		}
+	}
+	return false
 }
 
 func renderNginxBlocklistConf(ips []string) string {
@@ -152,7 +214,7 @@ func (m *Manager) scheduleNginxSync() {
 		m.nginxSyncTimer = nil
 		m.nginxSyncMu.Unlock()
 
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_ = m.SyncNginxProtection(ctx)
 	})
@@ -168,6 +230,18 @@ func (m *Manager) SyncNginxProtection(ctx context.Context) error {
 		return nil
 	}
 
+	// Batalkan timer debounce yang tertunda dan serialisasikan penulisan+reload Nginx
+	// agar eksekusi konkuren tidak saling menimpa dengan snapshot blocklist lama.
+	m.nginxSyncMu.Lock()
+	if m.nginxSyncTimer != nil {
+		m.nginxSyncTimer.Stop()
+		m.nginxSyncTimer = nil
+	}
+	m.nginxSyncMu.Unlock()
+
+	m.nginxApplyMu.Lock()
+	defer m.nginxApplyMu.Unlock()
+
 	confDir := m.effectiveNginxConfD()
 	if st, err := os.Stat(confDir); err != nil || !st.IsDir() {
 		return nil
@@ -181,53 +255,56 @@ func (m *Manager) SyncNginxProtection(ctx context.Context) error {
 	cfRealIPPath := filepath.Join(confDir, nginxCFRealIPFilename)
 	edgeRealIPPath := filepath.Join(confDir, nginxEdgeRealIPFilename)
 
-	changed := false
 	type fileBackup struct {
 		path    string
 		existed bool
 		data    []byte
 	}
-	var backups []fileBackup
 
-	writeOrRestore := func(targetPath, content string, wantPresent bool) error {
+	writeIfChanged := func(targetPath, content string, wantPresent bool) (bool, fileBackup, error) {
 		oldData, readErr := os.ReadFile(targetPath)
 		existed := readErr == nil
+		bk := fileBackup{path: targetPath, existed: existed, data: oldData}
 
 		if !wantPresent {
 			if !existed {
-				return nil
+				return false, bk, nil
 			}
-			backups = append(backups, fileBackup{path: targetPath, existed: true, data: oldData})
 			if err := os.Remove(targetPath); err != nil {
-				return err
+				return false, bk, err
 			}
-			changed = true
-			return nil
+			return true, bk, nil
 		}
 
 		if existed && string(oldData) == content {
-			return nil
+			return false, bk, nil
 		}
-		backups = append(backups, fileBackup{path: targetPath, existed: existed, data: oldData})
 		if err := os.WriteFile(targetPath, []byte(content), 0644); err != nil {
-			return err
+			return false, bk, err
 		}
-		changed = true
-		return nil
+		return true, bk, nil
 	}
 
-	rollback := func() {
-		for i := len(backups) - 1; i >= 0; i-- {
-			b := backups[i]
-			if b.existed {
-				_ = os.WriteFile(b.path, b.data, 0644)
-			} else {
-				_ = os.Remove(b.path)
-			}
+	restoreBackup := func(b fileBackup) {
+		if b.existed {
+			_ = os.WriteFile(b.path, b.data, 0644)
+		} else {
+			_ = os.Remove(b.path)
 		}
 	}
 
-	// 1. Sinkronkan L7 Blocklist (deny <ip>;)
+	setLastErr := func(err error) {
+		m.mu.Lock()
+		if err != nil {
+			m.lastNginxError = err.Error()
+		} else {
+			m.lastNginxError = ""
+		}
+		m.mu.Unlock()
+	}
+
+	// 1. Sinkronkan L7 Blocklist (deny <ip>;) secara terpisah dari Real-IP agar error
+	//    konfigurasi Real-IP tidak pernah me-rollback pencabutan blokir IP.
 	var validBlocked []string
 	if policy.NginxBlockSyncEnabled && m.store != nil {
 		if list, err := m.store.ListBlockedIPs(); err == nil {
@@ -239,12 +316,23 @@ func (m *Manager) SyncNginxProtection(ctx context.Context) error {
 		}
 		sort.Strings(validBlocked)
 	}
-	if err := writeOrRestore(blocklistPath, renderNginxBlocklistConf(validBlocked), policy.NginxBlockSyncEnabled); err != nil {
-		rollback()
-		m.mu.Lock()
-		m.lastNginxError = err.Error()
-		m.mu.Unlock()
+	blChanged, blBackup, err := writeIfChanged(blocklistPath, renderNginxBlocklistConf(validBlocked), policy.NginxBlockSyncEnabled)
+	if err != nil {
+		restoreBackup(blBackup)
+		setLastErr(err)
 		return err
+	}
+	if blChanged {
+		if err := m.runNginxTestAndReload(ctx); err != nil {
+			// Hanya rollback apabila ada entri blokir baru ditambahkan atau file blocklist itu sendiri bermasalah;
+			// saat membuka blokir (penghapusan IP), pertahankan file bersih agar tidak mengunci ulang.
+			if blocklistAddedEntries(string(blBackup.data), validBlocked, policy.NginxBlockSyncEnabled) ||
+				strings.Contains(err.Error(), nginxBlocklistFilename) {
+				restoreBackup(blBackup)
+			}
+			setLastErr(err)
+			return err
+		}
 	}
 
 	// 2. Sinkronkan Cloudflare Real-IP bila tidak bentrok dengan wdev-edge-realip.conf
@@ -261,27 +349,21 @@ func (m *Manager) SyncNginxProtection(ctx context.Context) error {
 			wantCFRealIP = m.isCloudflaredRunning()
 		}
 	}
-	if err := writeOrRestore(cfRealIPPath, renderCloudflareRealIPConf(), wantCFRealIP); err != nil {
-		rollback()
-		m.mu.Lock()
-		m.lastNginxError = err.Error()
-		m.mu.Unlock()
+	cfChanged, cfBackup, err := writeIfChanged(cfRealIPPath, renderCloudflareRealIPConf(), wantCFRealIP)
+	if err != nil {
+		restoreBackup(cfBackup)
+		setLastErr(err)
 		return err
 	}
-
-	if changed {
+	if cfChanged {
 		if err := m.runNginxTestAndReload(ctx); err != nil {
-			rollback()
-			m.mu.Lock()
-			m.lastNginxError = err.Error()
-			m.mu.Unlock()
+			restoreBackup(cfBackup)
+			setLastErr(err)
 			return err
 		}
 	}
 
-	m.mu.Lock()
-	m.lastNginxError = ""
-	m.mu.Unlock()
+	setLastErr(nil)
 	return nil
 }
 

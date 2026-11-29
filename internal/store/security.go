@@ -295,10 +295,50 @@ func (s *Store) IsIPBlocked(ip string) (bool, *BlockedIPRecord, error) {
 
 // CleanExpiredBlockedIPs menghapus entri IP yang masa blokirnya sudah kedaluwarsa.
 func (s *Store) CleanExpiredBlockedIPs() error {
+	_, err := s.CleanExpiredBlockedIPsReturning()
+	return err
+}
+
+// CleanExpiredBlockedIPsReturning menghapus entri IP yang kedaluwarsa secara atomik
+// dan mengembalikan daftar IP yang baru saja dicabut agar firewall/Nginx ikut disinkronkan.
+func (s *Store) CleanExpiredBlockedIPsReturning() ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec("DELETE FROM blocked_ips WHERE expires_at IS NOT NULL AND expires_at <= datetime('now', 'localtime');")
-	return err
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.Query("SELECT ip FROM blocked_ips WHERE expires_at IS NOT NULL AND expires_at <= datetime('now', 'localtime');")
+	if err != nil {
+		return nil, err
+	}
+	var expired []string
+	for rows.Next() {
+		var ip string
+		if scanErr := rows.Scan(&ip); scanErr == nil {
+			if clean := strings.TrimSpace(ip); clean != "" {
+				expired = append(expired, clean)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	if len(expired) > 0 {
+		if _, err := tx.Exec("DELETE FROM blocked_ips WHERE expires_at IS NOT NULL AND expires_at <= datetime('now', 'localtime');"); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return expired, nil
 }
 
 // GetSecurityStats mengumpulkan ringkasan statistik keamanan untuk dashboard.

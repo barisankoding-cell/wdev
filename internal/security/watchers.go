@@ -498,6 +498,25 @@ func (t *slidingEventTracker) markEmitted(ip string, now time.Time) {
 	t.mu.Unlock()
 }
 
+func (t *slidingEventTracker) clearIP(ip string) {
+	if t == nil || ip == "" {
+		return
+	}
+	prefix := ip + "|"
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k := range t.entries {
+		if k == ip || strings.HasPrefix(k, prefix) {
+			delete(t.entries, k)
+		}
+	}
+	for k := range t.cooldown {
+		if k == ip || strings.HasPrefix(k, prefix) {
+			delete(t.cooldown, k)
+		}
+	}
+}
+
 // logTailCursor menjaga posisi baca file log dan menangani rotasi log (logrotate).
 type logTailCursor struct {
 	path   string

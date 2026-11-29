@@ -294,3 +294,55 @@ func TestSecurityEventAndBlockTimezonePreservation(t *testing.T) {
 		t.Fatalf("IsIPBlocked timezone check failed: blocked=%v rec=%+v err=%v", blocked, rec, err)
 	}
 }
+
+func TestCleanExpiredBlockedIPsReturning(t *testing.T) {
+	db, err := New(filepath.Join(t.TempDir(), "sec_exp.db"))
+	if err != nil {
+		t.Fatalf("failed to init store: %v", err)
+	}
+	defer db.Close()
+
+	now := time.Now()
+	past := now.Add(-10 * time.Minute)
+	future := now.Add(10 * time.Minute)
+
+	if err := db.SaveBlockedIP(BlockedIPRecord{
+		IP:        "198.51.100.1",
+		Reason:    "Expired",
+		BlockedAt: past.Add(-time.Hour),
+		ExpiresAt: &past,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveBlockedIP(BlockedIPRecord{
+		IP:        "198.51.100.2",
+		Reason:    "Active",
+		BlockedAt: now,
+		ExpiresAt: &future,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveBlockedIP(BlockedIPRecord{
+		IP:        "198.51.100.3",
+		Reason:    "Permanent",
+		BlockedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	expired, err := db.CleanExpiredBlockedIPsReturning()
+	if err != nil {
+		t.Fatalf("CleanExpiredBlockedIPsReturning failed: %v", err)
+	}
+	if len(expired) != 1 || expired[0] != "198.51.100.1" {
+		t.Fatalf("expected [198.51.100.1] expired, got %v", expired)
+	}
+
+	active, err := db.ListBlockedIPs()
+	if err != nil {
+		t.Fatalf("ListBlockedIPs failed: %v", err)
+	}
+	if len(active) != 2 {
+		t.Fatalf("expected 2 remaining active/permanent blocks, got %d", len(active))
+	}
+}

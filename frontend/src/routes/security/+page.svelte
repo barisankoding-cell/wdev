@@ -199,10 +199,11 @@
 		try {
 			const res = await api.unblockIP(ip);
 			toast.success(res.message || t('security.toastUnblockedSuccess'));
-			await loadAllData(true);
 		} catch (err) {
 			const msg = err instanceof ApiError ? err.message : t('security.toastError');
 			toast.error(msg);
+		} finally {
+			await loadAllData(true);
 		}
 	}
 
@@ -482,6 +483,16 @@
 					</Badge>
 				</div>
 			</div>
+			{#if monitorStatus.nginx?.last_error || monitorStatus.firewall?.last_error}
+				<div class="mt-2.5 flex flex-col gap-1 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+					{#if monitorStatus.nginx?.last_error}
+						<div>Nginx: {monitorStatus.nginx.last_error}</div>
+					{/if}
+					{#if monitorStatus.firewall?.last_error}
+						<div>Firewall: {monitorStatus.firewall.last_error}</div>
+					{/if}
+				</div>
+			{/if}
 		</Card.Root>
 	{/if}
 

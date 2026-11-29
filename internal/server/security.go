@@ -372,6 +372,7 @@ func (s *Server) handleSecurityBlockIP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		_ = s.secMgr.SyncNginxProtection(r.Context())
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{

@@ -686,3 +686,220 @@ func TestVPSHardeningFeatures(t *testing.T) {
 	}
 	t.Fatalf("timed out waiting for webhook or Cloudflare Access Rule API calls")
 }
+
+func TestUnblockAndExpireSyncNginxImmediately(t *testing.T) {
+	db, err := store.New(filepath.Join(t.TempDir(), "sec_unblock_nginx.db"))
+	if err != nil {
+		t.Fatalf("failed to init store: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	confD := t.TempDir()
+
+	mgr := New(db)
+	mgr.firewallEnabled = false
+	mgr.nginxConfDDir = confD
+	mgr.cloudflaredCheckFn = func() bool { return false }
+
+	var reloadMu sync.Mutex
+	var reloadErr error
+	var reloadCalls int
+	mgr.nginxTestReloadFn = func(ctx context.Context) error {
+		reloadMu.Lock()
+		defer reloadMu.Unlock()
+		reloadCalls++
+		return reloadErr
+	}
+
+	// 1. Block two IPs and sync Nginx
+	if err := mgr.BlockIP(ctx, "203.0.113.10", "Test block 1", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.BlockIP(ctx, "203.0.113.11", "Test block 2", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SyncNginxProtection(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. UnblockIP must synchronously remove deny <ip>; from blocklist and reload Nginx immediately (no 1.2s wait)
+	reloadMu.Lock()
+	beforeCalls := reloadCalls
+	reloadMu.Unlock()
+	if err := mgr.UnblockIP(ctx, "203.0.113.10"); err != nil {
+		t.Fatalf("UnblockIP failed: %v", err)
+	}
+	reloadMu.Lock()
+	afterCalls := reloadCalls
+	reloadMu.Unlock()
+	if afterCalls <= beforeCalls {
+		t.Fatalf("expected UnblockIP to synchronously reload Nginx, calls before=%d after=%d", beforeCalls, afterCalls)
+	}
+	blData, err := os.ReadFile(filepath.Join(confD, nginxBlocklistFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(blData), "203.0.113.10") || !strings.Contains(string(blData), "deny 203.0.113.11;") {
+		t.Fatalf("expected 203.0.113.10 removed synchronously and 203.0.113.11 preserved, got:\n%s", string(blData))
+	}
+
+	// 3. If Nginx reload fails during UnblockIP, error must be returned AND blocklist file must NOT re-insert deny <ip>;
+	reloadMu.Lock()
+	reloadErr = fmt.Errorf("unrelated vhost syntax error")
+	reloadMu.Unlock()
+	if err := mgr.UnblockIP(ctx, "203.0.113.11"); err == nil {
+		t.Fatalf("expected UnblockIP to return error when Nginx reload fails")
+	}
+	blAfterErr, _ := os.ReadFile(filepath.Join(confD, nginxBlocklistFilename))
+	if strings.Contains(string(blAfterErr), "203.0.113.11") {
+		t.Fatalf("expected unblocked IP 203.0.113.11 NOT to be re-locked in blocklist on external reload failure, got:\n%s", string(blAfterErr))
+	}
+	if nxSt := mgr.GetNginxStatus(); nxSt.LastError == "" {
+		t.Fatalf("expected NginxSyncStatus.LastError to be populated")
+	}
+	reloadMu.Lock()
+	reloadErr = nil
+	reloadMu.Unlock()
+
+	// 4. UnblockIP clears nginxTracker so old 403/404 bursts do not immediately trigger new events
+	now := time.Now()
+	for i := 0; i < 14; i++ {
+		mgr.ProcessNginxLine(ctx, "example.test", fmt.Sprintf(`198.51.100.70 - - [29/Nov/2026:12:00:00 +0000] "GET /p%d HTTP/1.1" 403 123 "-" "Mozilla/5.0"`, i), now)
+	}
+	if err := mgr.UnblockIP(ctx, "198.51.100.70"); err != nil {
+		t.Fatalf("UnblockIP tracker clear failed: %v", err)
+	}
+	mgr.ProcessNginxLine(ctx, "example.test", `198.51.100.70 - - [29/Nov/2026:12:00:01 +0000] "GET /p14 HTTP/1.1" 403 123 "-" "Mozilla/5.0"`, now.Add(time.Second))
+	if _, total403, _ := mgr.ListEvents(10, 0, AttackWebScanner, "", "198.51.100.70"); total403 != 0 {
+		t.Fatalf("expected cleared nginxTracker after UnblockIP not to trigger burst on 1 subsequent 403, got %d", total403)
+	}
+
+	// 5. pruneExpired must unban expired IPs from firewall and sync Nginx blocklist
+	var fwMu sync.Mutex
+	var fwCmds []string
+	mgr.firewallEnabled = true
+	mgr.lookPathFn = func(bin string) string {
+		if bin == "ufw" {
+			return "/usr/sbin/ufw"
+		}
+		return ""
+	}
+	mgr.fwExec = func(ctx context.Context, bin string, args ...string) (string, error) {
+		fwMu.Lock()
+		fwCmds = append(fwCmds, bin+" "+strings.Join(args, " "))
+		fwMu.Unlock()
+		if len(args) > 0 && args[0] == "status" {
+			return "Status: active", nil
+		}
+		return "Rule deleted", nil
+	}
+	past := time.Now().Add(-5 * time.Minute)
+	if err := db.SaveBlockedIP(store.BlockedIPRecord{
+		IP:        "203.0.113.44",
+		Reason:    "Expired test",
+		BlockedAt: past.Add(-time.Hour),
+		ExpiresAt: &past,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(confD, nginxBlocklistFilename), []byte("# Managed\ndeny 203.0.113.44;\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mgr.pruneExpired()
+
+	blAfterPrune, _ := os.ReadFile(filepath.Join(confD, nginxBlocklistFilename))
+	if strings.Contains(string(blAfterPrune), "203.0.113.44") {
+		t.Fatalf("expected pruneExpired to remove expired IP from Nginx blocklist, got:\n%s", string(blAfterPrune))
+	}
+	fwMu.Lock()
+	fwJoined := strings.Join(fwCmds, "\n")
+	fwMu.Unlock()
+	if !strings.Contains(fwJoined, "--force delete deny from 203.0.113.44 to any") {
+		t.Fatalf("expected pruneExpired to delete UFW rule for expired IP, got:\n%s", fwJoined)
+	}
+}
+
+func TestSyncNginxDecouplesRealIPAndSerializesConcurrency(t *testing.T) {
+	db, err := store.New(filepath.Join(t.TempDir(), "sec_sync_race.db"))
+	if err != nil {
+		t.Fatalf("failed to init store: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	confD := t.TempDir()
+
+	mgr := New(db)
+	mgr.firewallEnabled = false
+	mgr.nginxConfDDir = confD
+	cfOn := false
+	mgr.cloudflaredCheckFn = func() bool { return cfOn }
+
+	var calls int
+	var mu sync.Mutex
+	mgr.nginxTestReloadFn = func(ctx context.Context) error {
+		mu.Lock()
+		calls++
+		c := calls
+		mu.Unlock()
+		// Fail on the 2nd reload (when cfRealIP is written), succeed on 1st (blocklist)
+		if cfOn && c >= 2 {
+			return fmt.Errorf("cf realip module missing")
+		}
+		time.Sleep(25 * time.Millisecond)
+		return nil
+	}
+
+	if err := mgr.BlockIP(ctx, "203.0.113.80", "Test decouple", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SyncNginxProtection(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Now unblock AND enable cloudflared simultaneously; blocklist unblock must succeed even if cfRealIP reload fails
+	cfOn = true
+	mu.Lock()
+	calls = 0
+	mu.Unlock()
+
+	err = mgr.UnblockIP(ctx, "203.0.113.80")
+	if err == nil {
+		t.Fatalf("expected error from cfRealIP reload failure")
+	}
+	blData, _ := os.ReadFile(filepath.Join(confD, nginxBlocklistFilename))
+	if strings.Contains(string(blData), "203.0.113.80") {
+		t.Fatalf("expected blocklist unblock to persist despite cfRealIP reload error, got:\n%s", string(blData))
+	}
+	if _, statErr := os.Stat(filepath.Join(confD, nginxCFRealIPFilename)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected failed cfRealIP file to be rolled back independently")
+	}
+
+	// Reset and verify concurrent SyncNginxProtection calls do not race
+	cfOn = false
+	mgr.nginxTestReloadFn = func(ctx context.Context) error {
+		time.Sleep(20 * time.Millisecond)
+		return nil
+	}
+	if err := mgr.BlockIP(ctx, "203.0.113.81", "Race test", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_ = mgr.SyncNginxProtection(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		time.Sleep(5 * time.Millisecond)
+		_ = mgr.UnblockIP(ctx, "203.0.113.81")
+	}()
+	wg.Wait()
+
+	finalBL, _ := os.ReadFile(filepath.Join(confD, nginxBlocklistFilename))
+	if strings.Contains(string(finalBL), "203.0.113.81") {
+		t.Fatalf("expected serialized concurrent syncs to leave 203.0.113.81 unblocked, got:\n%s", string(finalBL))
+	}
+}
