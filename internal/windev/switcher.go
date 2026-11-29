@@ -19,17 +19,19 @@ type RuntimeInfo struct {
 	InstalledVersions []string `json:"installed_versions,omitempty"`
 }
 
-// GetSwitchers lists installed and selectable versions plus active version for Go, Node, PHP, PostgreSQL, and Java.
+// GetSwitchers lists installed and selectable versions plus active version for Go, Node, PHP, Python, PostgreSQL, and Java.
 func (e *Engine) GetSwitchers() map[string]RuntimeInfo {
 	goActive := e.ActiveGoVersion()
 	nodeActive := e.ActiveNodeVersion()
 	phpActive := e.ActivePHPVersion()
+	pyActive := e.ActivePythonVersion()
 	pgActive := e.ActivePostgresVersion()
 	javaActive := e.ActiveJavaVersion()
 
 	goInstalled := e.listInstalledDirs("go")
 	nodeInstalled := e.listInstalledDirs("node")
 	phpInstalled := e.listInstalledDirs("php")
+	pyInstalled := e.listInstalledDirs("python")
 	pgInstalled := e.listInstalledDirs("postgres")
 	javaInstalled := e.listInstalledDirs("java")
 
@@ -55,6 +57,13 @@ func (e *Engine) GetSwitchers() map[string]RuntimeInfo {
 			AvailableVersions: mergeCandidateVersions(phpInstalled, defaultPHPVersions...),
 			InstalledVersions: phpInstalled,
 		},
+		"python": {
+			Name:              "Python",
+			ActiveVersion:     activeOrNone(pyActive),
+			ActiveMajor:       majorMinorOrNone(pyActive),
+			AvailableVersions: mergeCandidateVersions(pyInstalled, defaultPythonVersions...),
+			InstalledVersions: pyInstalled,
+		},
 		"pg": {
 			Name:              "PostgreSQL",
 			ActiveVersion:     activeOrNone(pgActive),
@@ -76,6 +85,7 @@ var (
 	defaultGoVersions       = []string{"1.24", "1.23", "1.22"}
 	defaultNodeVersions     = []string{"24", "22", "20"}
 	defaultPHPVersions      = []string{"8.4", "8.3", "8.2", "8.1"}
+	defaultPythonVersions   = []string{"3.15", "3.14", "3.13", "3.12", "3.11"}
 	defaultPostgresVersions = []string{"17", "16", "15", "14"}
 	defaultJavaVersions     = []string{"25", "21", "17"}
 )
@@ -114,6 +124,7 @@ func (e *Engine) activeDirName(tool string) string {
 func (e *Engine) ActiveGoVersion() string       { return e.activeDirName("go") }
 func (e *Engine) ActiveNodeVersion() string     { return e.activeDirName("node") }
 func (e *Engine) ActivePHPVersion() string      { return e.activeDirName("php") }
+func (e *Engine) ActivePythonVersion() string   { return e.activeDirName("python") }
 func (e *Engine) ActivePostgresVersion() string { return e.activeDirName("postgres") }
 func (e *Engine) ActiveJavaVersion() string     { return e.activeDirName("java") }
 
@@ -228,6 +239,16 @@ func (e *Engine) SwitchRuntime(ctx context.Context, cb LogCallback, runtimeName,
 			return err
 		}
 		_, _ = e.EnsurePHPCGIRunning(ver)
+		return nil
+	case "python", "py", "python3", "cpython":
+		if e.findInstalledMatch("python", ver) == "" {
+			cb(fmt.Sprintf("==> Python %s belum terpasang lokal, mengunduh otomatis...", ver))
+			return e.installPython(ctx, cb, ver)
+		}
+		if err := e.switchJunctionTool(cb, "python", ver); err != nil {
+			return err
+		}
+		_, _ = SyncUserEnv(e.paths)
 		return nil
 	case "java", "openjdk":
 		if e.findInstalledMatch("java", ver) == "" {

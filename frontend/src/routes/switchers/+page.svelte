@@ -60,11 +60,15 @@
 	<div>
 		<h1 class="text-xl font-bold tracking-tight sm:text-2xl">{t('switchers.title')}</h1>
 		<p class="text-sm text-muted-foreground">
-			{t('switchers.subtitle', {
-				nodeCmd: 'wdev switch node',
-				phpCmd: 'wdev switch php',
-				pgCmd: 'wdev switch pg'
-			})}
+			{#if cp.isWinDev}
+				{t('switchers.subtitleWinDev')}
+			{:else}
+				{t('switchers.subtitle', {
+					nodeCmd: 'wdev switch node',
+					phpCmd: 'wdev switch php',
+					pgCmd: 'wdev switch pg'
+				})}
+			{/if}
 		</p>
 	</div>
 

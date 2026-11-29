@@ -141,6 +141,7 @@ export const setupId: WidenStrings<typeof setupEn> = {
 		node: { label: 'Node.js LTS', description: 'Runtime JavaScript/TypeScript dengan npm dan pnpm.' },
 		go: { label: 'Golang', description: 'Compiler dan toolchain Go rilis stabil terbaru.' },
 		rust: { label: 'Rust Toolchain & Mold', description: 'Rustup, Cargo, dan linker Mold berkecepatan tinggi.' },
+		python: { label: 'Python', description: 'Interpreter Python multi-versi lengkap dengan pip dan venv.' },
 		java: { label: 'OpenJDK Java', description: 'JDK LTS untuk service backend dan tooling Android.' },
 		nginx: { label: 'Nginx Web Server', description: 'Web server dan reverse proxy berkinerja tinggi.' },
 		php: { label: 'PHP & PHP-FPM', description: 'Runtime PHP, ekstensi web, dan service manager PHP-FPM.' },

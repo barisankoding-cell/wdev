@@ -61,6 +61,7 @@ var winManagedTools = []winManagedTool{
 	{Name: "go", Exes: []string{"go.exe", "gofmt.exe"}, WingetIDs: []string{"Golang.Go"}},
 	{Name: "node", Exes: []string{"node.exe", "npm.cmd", "npx.cmd", "corepack.cmd"}, WingetIDs: []string{"OpenJS.NodeJS", "OpenJS.NodeJS.LTS"}},
 	{Name: "php", Exes: []string{"php.exe", "php-cgi.exe", "composer.bat", "composer.phar"}, WingetIDs: []string{"PHP.PHP"}},
+	{Name: "python", Exes: []string{"python.exe", "python3.exe", "pip.exe", "pip3.exe"}, WingetIDs: []string{"Python.Python.3.15", "Python.Python.3.14", "Python.Python.3.13", "Python.Python.3.12", "Python.Python.3.11", "Python.Python.3.10", "Python.Python.3.9"}},
 	{Name: "rust", Exes: []string{"rustc.exe", "cargo.exe", "rustup.exe"}, WingetIDs: []string{"Rustlang.Rustup", "Rustlang.Rust.MSVC", "Rustlang.Rust.GNU"}},
 	{Name: "java", Exes: []string{"java.exe", "javac.exe"}, WingetIDs: []string{"EclipseAdoptium.Temurin.21.JDK", "EclipseAdoptium.Temurin.17.JDK", "EclipseAdoptium.Temurin.25.JDK", "Oracle.JDK.21", "Microsoft.OpenJDK.21"}},
 	{Name: "bun", Exes: []string{"bun.exe"}, WingetIDs: []string{"Oven-sh.Bun"}},
@@ -171,11 +172,12 @@ func foreignCandidateSDKDirs(home string) []struct {
 		add("node", filepath.Join(home, ".nvm"))
 		add("node", filepath.Join(home, ".fnm"))
 		add("node", filepath.Join(home, ".volta"))
+		add("python", filepath.Join(home, ".pyenv"))
 		bunHome := filepath.Join(home, ".bun")
 		if fileExists(filepath.Join(bunHome, "bin", "bun.exe")) || fileExists(filepath.Join(bunHome, "bun.exe")) {
 			add("bun", bunHome)
 		}
-		for _, scoopTool := range []string{"go", "nodejs", "nodejs-lts", "php", "openjdk", "temurin-jdk", "rustup", "flutter", "bun", "mkcert", "cloudflared", "postgresql", "redis"} {
+		for _, scoopTool := range []string{"go", "nodejs", "nodejs-lts", "php", "python", "openjdk", "temurin-jdk", "rustup", "flutter", "bun", "mkcert", "cloudflared", "postgresql", "redis"} {
 			add(scoopTool, filepath.Join(home, "scoop", "apps", scoopTool))
 		}
 	}
@@ -189,6 +191,7 @@ func foreignCandidateSDKDirs(home string) []struct {
 		add("node", filepath.Join(localAppData, "Programs", "nodejs"))
 		add("node", filepath.Join(localAppData, "fnm_multishells"))
 		add("go", filepath.Join(localAppData, "Programs", "Go"))
+		add("python", filepath.Join(localAppData, "Programs", "Python"))
 	}
 
 	for _, p := range []struct{ t, d string }{
@@ -199,6 +202,16 @@ func foreignCandidateSDKDirs(home string) []struct {
 		{"java", filepath.Join(progFiles, "Eclipse Adoptium")},
 		{"java", filepath.Join(progFiles, "Microsoft", "jdk")},
 		{"java", filepath.Join(progFiles86, "Java")},
+		{"python", `C:\Python311`},
+		{"python", `C:\Python312`},
+		{"python", `C:\Python313`},
+		{"python", `C:\Python314`},
+		{"python", `C:\Python315`},
+		{"python", filepath.Join(progFiles, "Python311")},
+		{"python", filepath.Join(progFiles, "Python312")},
+		{"python", filepath.Join(progFiles, "Python313")},
+		{"python", filepath.Join(progFiles, "Python314")},
+		{"python", filepath.Join(progFiles, "Python315")},
 		{"postgres", filepath.Join(progFiles, "PostgreSQL")},
 		{"redis", filepath.Join(progFiles, "Redis")},
 		{"redis", filepath.Join(progFiles, "Memurai")},
@@ -276,7 +289,7 @@ func (e *Engine) auditToolchainWith(
 	for _, tool := range winManagedTools {
 		for _, exe := range tool.Exes {
 			for _, d := range searchDirs {
-				if e.paths.isCanonicalWdevPath(d) || isProtectedWindowsSystemPath(d) {
+				if e.paths.isCanonicalWdevPath(d) || isProtectedWindowsSystemPath(d) || isWindowsAppsAlias(d) {
 					continue
 				}
 				p := filepath.Join(d, exe)
@@ -338,7 +351,7 @@ func (e *Engine) auditToolchainWith(
 		for _, kv := range desiredVars {
 			desiredMap[strings.ToUpper(kv[0])] = kv[1]
 		}
-		checkedEnvNames := []string{"GOROOT", "CARGO_HOME", "RUSTUP_HOME", "FLUTTER_ROOT", "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME", "NODE_HOME", "BUN_INSTALL", "CAROOT"}
+		checkedEnvNames := []string{"GOROOT", "CARGO_HOME", "RUSTUP_HOME", "FLUTTER_ROOT", "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME", "NODE_HOME", "BUN_INSTALL", "CAROOT", "PYTHONHOME"}
 		for _, name := range checkedEnvNames {
 			uVal := readRegistryEnvValue(registry.CURRENT_USER, "Environment", name)
 			if uVal != "" && !e.paths.isCanonicalWdevPath(uVal) {
@@ -378,7 +391,7 @@ func (e *Engine) auditToolchainWith(
 					Paths:    []string{clean},
 				})
 			}
-			if !e.paths.isCanonicalWdevPath(clean) && !isProtectedWindowsSystemPath(clean) && dirHasManagedBinary(clean) {
+			if !e.paths.isCanonicalWdevPath(clean) && !isProtectedWindowsSystemPath(clean) && !isWindowsAppsAlias(clean) && dirHasManagedBinary(clean) {
 				findings = append(findings, AuditFinding{
 					Severity: AuditWarn,
 					Kind:     "path-foreign",
@@ -593,7 +606,7 @@ func cleanUserRegistryForeignToolchain(paths *Paths, foreignPathSet map[string]b
 	defer k.Close()
 
 	// Remove foreign env vars in HKCU that point outside wdev
-	for _, name := range []string{"GOROOT", "CARGO_HOME", "RUSTUP_HOME", "FLUTTER_ROOT", "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME", "NODE_HOME", "BUN_INSTALL", "CAROOT"} {
+	for _, name := range []string{"GOROOT", "CARGO_HOME", "RUSTUP_HOME", "FLUTTER_ROOT", "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME", "NODE_HOME", "BUN_INSTALL", "CAROOT", "PYTHONHOME"} {
 		val, _, gErr := k.GetStringValue(name)
 		if gErr == nil && strings.TrimSpace(val) != "" && !paths.isCanonicalWdevPath(val) {
 			if dErr := k.DeleteValue(name); dErr == nil && cb != nil {
@@ -613,7 +626,7 @@ func cleanUserRegistryForeignToolchain(paths *Paths, foreignPathSet map[string]b
 		if seen[low] {
 			continue
 		}
-		if foreignPathSet[low] || (!paths.isCanonicalWdevPath(clean) && !isProtectedWindowsSystemPath(clean) && dirHasManagedBinary(clean)) {
+		if foreignPathSet[low] || (!paths.isCanonicalWdevPath(clean) && !isProtectedWindowsSystemPath(clean) && !isWindowsAppsAlias(clean) && dirHasManagedBinary(clean)) {
 			if cb != nil {
 				cb("  ✓ Menghapus entri User PATH asing: " + clean)
 			}
@@ -638,7 +651,7 @@ func cleanSystemRegistryForeignToolchain(paths *Paths, foreignPathSet map[string
 	}
 	defer k.Close()
 
-	for _, name := range []string{"GOROOT", "CARGO_HOME", "RUSTUP_HOME", "FLUTTER_ROOT", "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME", "NODE_HOME", "BUN_INSTALL", "CAROOT"} {
+	for _, name := range []string{"GOROOT", "CARGO_HOME", "RUSTUP_HOME", "FLUTTER_ROOT", "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME", "NODE_HOME", "BUN_INSTALL", "CAROOT", "PYTHONHOME"} {
 		val, _, gErr := k.GetStringValue(name)
 		if gErr == nil && strings.TrimSpace(val) != "" && !paths.isCanonicalWdevPath(val) {
 			if dErr := k.DeleteValue(name); dErr == nil && cb != nil {
@@ -659,7 +672,7 @@ func cleanSystemRegistryForeignToolchain(paths *Paths, foreignPathSet map[string
 			changed = true
 			continue
 		}
-		if foreignPathSet[low] || (!paths.isCanonicalWdevPath(clean) && !isProtectedWindowsSystemPath(clean) && dirHasManagedBinary(clean)) {
+		if foreignPathSet[low] || (!paths.isCanonicalWdevPath(clean) && !isProtectedWindowsSystemPath(clean) && !isWindowsAppsAlias(clean) && dirHasManagedBinary(clean)) {
 			if cb != nil {
 				cb("  ✓ Menghapus entri System PATH asing: " + clean)
 			}

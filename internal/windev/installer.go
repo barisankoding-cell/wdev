@@ -229,6 +229,20 @@ func (e *Engine) fetchLatestVersions(ctx context.Context, force bool) map[string
 	})
 
 	goFetch(func() {
+		pkg := pythonNuGetPackage()
+		var idx struct {
+			Versions []string `json:"versions"`
+		}
+		if fetchJSON(fmt.Sprintf("https://api.nuget.org/v3-flatcontainer/%s/index.json", pkg), &idx) == nil {
+			overall, branches := parseNuGetPythonVersions(idx.Versions)
+			set("python", overall)
+			for branch, v := range branches {
+				set("python:"+branch, v)
+			}
+		}
+	})
+
+	goFetch(func() {
 		if tag := fetchGitHubLatestTagRedirect(ctx, client, "cloudflare/cloudflared"); tag != "" {
 			set("cloudflared", strings.TrimPrefix(tag, "v"))
 		}
@@ -323,6 +337,12 @@ func (e *Engine) GetToolchainStatuses(forceRefresh bool) []ToolchainStatus {
 	if phpVer == "" {
 		phpVer = e.ActivePHPVersion()
 	}
+	pyVer := e.ActivePythonVersion()
+	if pyVer == "" {
+		if pyBin := e.paths.FindTool("python"); pyBin != "" && !isWindowsAppsAlias(pyBin) {
+			pyVer = probe(pyBin, "--version")
+		}
+	}
 	composerVer := probe(e.paths.FindTool("composer"), "--version")
 	rustVer := probe(e.paths.FindTool("rustc"), "--version")
 	javaVer := e.ActiveJavaVersion()
@@ -341,6 +361,7 @@ func (e *Engine) GetToolchainStatuses(forceRefresh bool) []ToolchainStatus {
 	goLatest := resolveLatestForInstalled(latest, "go", goVer, true)
 	nodeLatest := resolveLatestForInstalled(latest, "node", nodeVer, false)
 	phpLatest := resolveLatestForInstalled(latest, "php", phpVer, true)
+	pyLatest := resolveLatestForInstalled(latest, "python", pyVer, true)
 
 	goDefaults := append([]string{}, defaultGoVersions...)
 	if mm := majorMinorOrNone(latest["go"]); mm != "" && mm != "None" {
@@ -350,11 +371,16 @@ func (e *Engine) GetToolchainStatuses(forceRefresh bool) []ToolchainStatus {
 	if maj := majorPartOrNone(latest["node"]); maj != "" && maj != "None" {
 		nodeDefaults = append([]string{maj}, nodeDefaults...)
 	}
+	pyDefaults := append([]string{}, defaultPythonVersions...)
+	if mm := majorMinorOrNone(latest["python"]); mm != "" && mm != "None" {
+		pyDefaults = append([]string{mm}, pyDefaults...)
+	}
 
 	items := []ToolchainStatus{
 		{ID: "go", Name: "Go (Golang)", Category: "language", Description: "Compiler & toolchain Go", Installed: goVer != "", InstalledVersion: goVer, LatestVersion: goLatest, HasUpdate: hasNewerVersion(goVer, goLatest), InstallComponent: "go", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("go"), goDefaults...)},
 		{ID: "node", Name: "Node.js", Category: "runtime", Description: "Runtime JavaScript & npm/corepack", Installed: nodeVer != "", InstalledVersion: nodeVer, LatestVersion: nodeLatest, HasUpdate: hasNewerVersion(nodeVer, nodeLatest), InstallComponent: "node", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("node"), nodeDefaults...)},
 		{ID: "php", Name: "PHP + FastCGI", Category: "runtime", Description: "PHP NTS Windows + php-cgi.exe", Installed: phpVer != "", InstalledVersion: phpVer, LatestVersion: phpLatest, HasUpdate: hasNewerVersion(phpVer, phpLatest), InstallComponent: "php", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("php"), defaultPHPVersions...)},
+		{ID: "python", Name: "Python", Category: "language", Description: "Interpreter & runtime Python (pip & venv)", Installed: pyVer != "", InstalledVersion: pyVer, LatestVersion: pyLatest, HasUpdate: hasNewerVersion(pyVer, pyLatest), InstallComponent: "python", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("python"), pyDefaults...)},
 		{ID: "composer", Name: "Composer", Category: "package", Description: "Dependency manager PHP", Installed: composerVer != "", InstalledVersion: composerVer, InstallComponent: "composer"},
 		{ID: "rust", Name: "Rust (rustup & cargo)", Category: "language", Description: "Toolchain Rust & Cargo", Installed: rustVer != "", InstalledVersion: rustVer, InstallComponent: "rust"},
 		{ID: "java", Name: "OpenJDK (Temurin)", Category: "runtime", Description: "JDK & runtime Java", Installed: javaVer != "", InstalledVersion: javaVer, InstallComponent: "java", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("java"), defaultJavaVersions...)},
@@ -410,6 +436,8 @@ func (e *Engine) InstallComponent(ctx context.Context, cb LogCallback, component
 		return e.installNode(ctx, cb, ver)
 	case "php":
 		return e.installPHP(ctx, cb, ver)
+	case "python", "py", "python3", "cpython":
+		return e.installPython(ctx, cb, ver)
 	case "composer":
 		return e.installComposer(ctx, cb)
 	case "java", "openjdk":
@@ -698,6 +726,208 @@ func (e *Engine) installPHP(ctx context.Context, cb LogCallback, ver string) err
 	_, _ = SyncUserEnv(e.paths)
 	cb("✓ PHP " + resolvedVer + " berhasil dipasang di " + dst)
 	return nil
+}
+
+var stablePythonRe = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+
+func pythonNuGetPackage() string {
+	if runtime.GOARCH == "arm64" {
+		return "pythonarm64"
+	}
+	return "python"
+}
+
+func parseNuGetPythonVersions(versions []string) (overall string, branches map[string]string) {
+	branches = make(map[string]string)
+	for _, raw := range versions {
+		v := strings.TrimSpace(raw)
+		if !stablePythonRe.MatchString(v) {
+			continue
+		}
+		if overall == "" || compareVersions(v, overall) > 0 {
+			overall = v
+		}
+		if mm := majorMinorOrNone(v); mm != "" && mm != "None" {
+			if cur := branches[mm]; cur == "" || compareVersions(v, cur) > 0 {
+				branches[mm] = v
+			}
+		}
+	}
+	return overall, branches
+}
+
+func resolvePythonNuGetVersion(versions []string, requested string) (string, error) {
+	req := strings.TrimSpace(requested)
+	req = strings.TrimPrefix(strings.ToLower(req), "python")
+	req = strings.TrimPrefix(req, "v")
+	req = strings.TrimSpace(req)
+
+	if req == "" {
+		overall, _ := parseNuGetPythonVersions(versions)
+		if overall == "" {
+			return "", fmt.Errorf("tidak menemukan versi stabil Python di NuGet")
+		}
+		return overall, nil
+	}
+
+	for _, raw := range versions {
+		if strings.EqualFold(strings.TrimSpace(raw), req) {
+			return strings.TrimSpace(raw), nil
+		}
+	}
+
+	best := ""
+	prefix := req + "."
+	for _, raw := range versions {
+		v := strings.TrimSpace(raw)
+		if !stablePythonRe.MatchString(v) {
+			continue
+		}
+		if v == req || strings.HasPrefix(v, prefix) {
+			if best == "" || compareVersions(v, best) > 0 {
+				best = v
+			}
+		}
+	}
+	if best == "" {
+		return "", fmt.Errorf("versi Python %s tidak ditemukan di repositori resmi NuGet", requested)
+	}
+	return best, nil
+}
+
+func (e *Engine) installPython(ctx context.Context, cb LogCallback, ver string) error {
+	cb("==> Mengunduh & memasang Python Windows...")
+	pkg := pythonNuGetPackage()
+	indexURL := fmt.Sprintf("https://api.nuget.org/v3-flatcontainer/%s/index.json", pkg)
+
+	var idx struct {
+		Versions []string `json:"versions"`
+	}
+	if err := fetchJSONURL(ctx, indexURL, &idx); err != nil {
+		return fmt.Errorf("gagal mengambil daftar rilis Python (%s): %w", pkg, err)
+	}
+	resolvedVer, err := resolvePythonNuGetVersion(idx.Versions, ver)
+	if err != nil {
+		return err
+	}
+
+	verLower := strings.ToLower(resolvedVer)
+	nupkgURL := fmt.Sprintf("https://api.nuget.org/v3-flatcontainer/%s/%s/%s.%s.nupkg", pkg, verLower, pkg, verLower)
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-python-%d.nupkg", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+
+	cb("  Mengunduh " + nupkgURL)
+	if err := downloadFile(ctx, nupkgURL, tmpZip); err != nil {
+		return err
+	}
+
+	return e.installPythonArchive(ctx, cb, tmpZip, resolvedVer)
+}
+
+func (e *Engine) installPythonArchive(ctx context.Context, cb LogCallback, nupkgPath, resolvedVer string) error {
+	if cb == nil {
+		cb = func(string) {}
+	}
+	tmpExtract := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-python-ext-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(tmpExtract)
+	if err := extractZip(nupkgPath, tmpExtract); err != nil {
+		return err
+	}
+
+	srcTools := filepath.Join(tmpExtract, "tools")
+	if !fileExists(filepath.Join(srcTools, "python.exe")) {
+		return fmt.Errorf("paket Python %s tidak berisi tools/python.exe", resolvedVer)
+	}
+
+	pyBase := filepath.Join(e.paths.ToolsDir, "python")
+	dst := filepath.Join(pyBase, resolvedVer)
+	_ = os.RemoveAll(dst)
+	if err := moveDir(srcTools, dst); err != nil {
+		return err
+	}
+
+	pyExe := filepath.Join(dst, "python.exe")
+	py3Exe := filepath.Join(dst, "python3.exe")
+	if fileExists(pyExe) && !fileExists(py3Exe) {
+		_ = copySingleFile(pyExe, py3Exe)
+	}
+
+	ensurePythonPip(ctx, cb, dst)
+
+	if err := CreateJunction(filepath.Join(pyBase, "current"), dst); err != nil {
+		return err
+	}
+	if strings.TrimSpace(os.Getenv("WDEV_WIN_ROOT")) == "" {
+		_, _ = SyncUserEnv(e.paths)
+	}
+	cb("✓ Python " + resolvedVer + " berhasil dipasang & diaktifkan di " + dst)
+	return nil
+}
+
+func ensurePythonPip(ctx context.Context, cb LogCallback, dst string) {
+	pyExe := filepath.Join(dst, "python.exe")
+	pipExe := filepath.Join(dst, "Scripts", "pip.exe")
+	if fileExists(pipExe) {
+		return
+	}
+
+	cleanEnv := withoutEnvKeys(os.Environ(), "PYTHONHOME", "PYTHONPATH")
+	bundledDir := filepath.Join(dst, "Lib", "ensurepip", "_bundled")
+	if dirExists(bundledDir) {
+		cb("  Menyiapkan pip.exe dari paket lokal...")
+		cmd := exec.CommandContext(ctx, pyExe, "-m", "pip", "install", "--no-index", "--find-links", bundledDir, "--force-reinstall", "--no-warn-script-location", "pip")
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		cmd.Env = cleanEnv
+		if out, err := cmd.CombinedOutput(); err != nil {
+			cb("  [i] Bootstrap pip lokal catatan: " + strings.TrimSpace(string(out)))
+		}
+	}
+	if !fileExists(pipExe) {
+		cb("  Menjalankan ensurepip...")
+		cmd := exec.CommandContext(ctx, pyExe, "-m", "ensurepip", "--default-pip", "--upgrade")
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		cmd.Env = cleanEnv
+		if out, err := cmd.CombinedOutput(); err != nil {
+			cb("  [!] ensurepip belum selesai: " + strings.TrimSpace(string(out)))
+		}
+	}
+}
+
+func copySingleFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
+}
+
+func withoutEnvKeys(base []string, keys ...string) []string {
+	drop := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		drop[strings.ToLower(strings.TrimSpace(k))] = true
+	}
+	out := make([]string, 0, len(base))
+	for _, entry := range base {
+		idx := strings.IndexByte(entry, '=')
+		if idx <= 0 {
+			continue
+		}
+		if drop[strings.ToLower(entry[:idx])] {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 func (e *Engine) installComposer(ctx context.Context, cb LogCallback) error {

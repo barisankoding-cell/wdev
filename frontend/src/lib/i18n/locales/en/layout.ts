@@ -79,7 +79,7 @@ export const layoutEn = {
 		},
 		switchers: {
 			title: 'Multi-Version Runtime Manager',
-			description: 'Quickly switch active Node.js, PHP CLI & FPM, PostgreSQL, and OpenJDK Java versions.'
+			description: 'Quickly switch active Node.js, PHP CLI & FPM, Python, PostgreSQL, and OpenJDK Java versions.'
 		},
 		toolchains: {
 			title: 'Toolchains, Compilers & SDKs',

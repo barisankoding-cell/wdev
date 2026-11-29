@@ -59,6 +59,7 @@ export const storesId: WidenStrings<typeof storesEn> = {
 			rust: 'Rust Toolchain, Mold Linker & Sccache',
 			go: 'Golang (Go Language Toolchain)',
 			node: 'Node.js LTS & NPM',
+			python: 'Python (Interpreter, pip & venv)',
 			java: 'OpenJDK Java JDK',
 			flutter: 'Flutter SDK Channel Stable',
 			android: 'Android SDK & CLI Tools',

@@ -133,6 +133,8 @@ func (p *Paths) FindTool(names ...string) string {
 				filepath.Join(p.ToolsDir, "go", "bin", name),
 				filepath.Join(p.ToolsDir, "node", "current", name),
 				filepath.Join(p.ToolsDir, "php", "current", name),
+				filepath.Join(p.ToolsDir, "python", "current", name),
+				filepath.Join(p.ToolsDir, "python", "current", "Scripts", name),
 				filepath.Join(p.ToolsDir, "java", "current", "bin", name),
 				filepath.Join(p.ToolsDir, "postgres", "current", "bin", name),
 				filepath.Join(p.ToolsDir, "redis", name),
@@ -152,11 +154,27 @@ func (p *Paths) FindTool(names ...string) string {
 
 		for _, name := range candidates {
 			if found, err := exec.LookPath(name); err == nil {
+				if isPythonCLI(raw) && isWindowsAppsAlias(found) {
+					continue
+				}
 				return found
 			}
 		}
 	}
 	return ""
+}
+
+func isPythonCLI(name string) bool {
+	base := strings.ToLower(strings.TrimSpace(name))
+	base = strings.TrimSuffix(base, ".exe")
+	base = strings.TrimSuffix(base, ".cmd")
+	base = strings.TrimSuffix(base, ".bat")
+	return base == "python" || base == "python3" || base == "pip" || base == "pip3"
+}
+
+func isWindowsAppsAlias(p string) bool {
+	clean := strings.ToLower(filepath.Clean(p))
+	return strings.Contains(clean, `\microsoft\windowsapps\`) || strings.HasSuffix(clean, `\microsoft\windowsapps`)
 }
 
 func fileExists(path string) bool {

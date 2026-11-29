@@ -138,6 +138,7 @@ export const setupEn = {
 		node: { label: 'Node.js LTS', description: 'JavaScript/TypeScript runtime with npm and pnpm.' },
 		go: { label: 'Golang', description: 'Latest stable Go compiler and toolchain.' },
 		rust: { label: 'Rust Toolchain & Mold', description: 'Rustup, Cargo, and high-speed Mold linker.' },
+		python: { label: 'Python', description: 'Multi-version Python interpreter with pip and venv.' },
 		java: { label: 'OpenJDK Java', description: 'LTS JDK for backend services and Android tooling.' },
 		nginx: { label: 'Nginx Web Server', description: 'High-performance web server and reverse proxy.' },
 		php: { label: 'PHP & PHP-FPM', description: 'PHP runtime, web extensions, and PHP-FPM service manager.' },

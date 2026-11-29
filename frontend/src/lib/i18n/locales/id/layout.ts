@@ -82,7 +82,7 @@ export const layoutId: WidenStrings<typeof layoutEn> = {
 		},
 		switchers: {
 			title: 'Pengelola Multi-Versi Runtime',
-			description: 'Beralih versi aktif Node.js, PHP CLI & FPM, PostgreSQL, dan Java OpenJDK dengan cepat.'
+			description: 'Beralih versi aktif Node.js, PHP CLI & FPM, Python, PostgreSQL, dan Java OpenJDK dengan cepat.'
 		},
 		toolchains: {
 			title: 'Toolchains, Compilers & SDKs',

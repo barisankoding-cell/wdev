@@ -625,6 +625,7 @@ class ControlPlaneStore {
 			go: 'Go',
 			node: 'Node.js',
 			php: 'PHP',
+			python: 'Python',
 			pg: 'PostgreSQL',
 			java: 'Java OpenJDK'
 		};

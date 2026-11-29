@@ -3,6 +3,7 @@
 package windev
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -239,7 +240,7 @@ func TestGetSwitchersDefaultsAndMultiVersionSwitching(t *testing.T) {
 	eng := newTestEngine(t)
 
 	sw := eng.GetSwitchers()
-	for _, key := range []string{"go", "node", "php", "pg", "java"} {
+	for _, key := range []string{"go", "node", "php", "python", "pg", "java"} {
 		info, ok := sw[key]
 		if !ok {
 			t.Fatalf("missing switcher key %q in GetSwitchers()", key)
@@ -277,6 +278,54 @@ func TestGetSwitchersDefaultsAndMultiVersionSwitching(t *testing.T) {
 	swAfter := eng.GetSwitchers()
 	if swAfter["go"].ActiveVersion != "1.23.6" || swAfter["go"].ActiveMajor != "1.23" {
 		t.Fatalf("unexpected go switcher state after switch: %+v", swAfter["go"])
+	}
+
+	// Simulate two local Python versions and verify junction switching, Scripts lookup, and prefix matching
+	py312 := filepath.Join(eng.paths.ToolsDir, "python", "3.12.10")
+	py313 := filepath.Join(eng.paths.ToolsDir, "python", "3.13.17")
+	for _, dir := range []string{py312, py313} {
+		scriptsDir := filepath.Join(dir, "Scripts")
+		if err := os.MkdirAll(scriptsDir, 0755); err != nil {
+			t.Fatalf("mkdir %s: %v", scriptsDir, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "python.exe"), []byte("stub"), 0644); err != nil {
+			t.Fatalf("write python.exe: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "python3.exe"), []byte("stub"), 0644); err != nil {
+			t.Fatalf("write python3.exe: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(scriptsDir, "pip.exe"), []byte("stub"), 0644); err != nil {
+			t.Fatalf("write pip.exe: %v", err)
+		}
+	}
+
+	if err := eng.switchJunctionTool(func(string) {}, "python", "3.13"); err != nil {
+		t.Fatalf("switchJunctionTool python 3.13 failed: %v", err)
+	}
+	if got := eng.ActivePythonVersion(); got != "3.13.17" {
+		t.Fatalf("expected ActivePythonVersion=3.13.17, got %q", got)
+	}
+	if found := eng.paths.FindTool("python"); !strings.Contains(strings.ToLower(found), filepath.Join("python", "current", "python.exe")) {
+		t.Fatalf("expected FindTool(python) via python/current, got %q", found)
+	}
+	if found := eng.paths.FindTool("pip"); !strings.Contains(strings.ToLower(found), filepath.Join("python", "current", "scripts", "pip.exe")) {
+		t.Fatalf("expected FindTool(pip) via python/current/Scripts, got %q", found)
+	}
+
+	swPy := eng.GetSwitchers()
+	if swPy["python"].ActiveVersion != "3.13.17" || swPy["python"].ActiveMajor != "3.13" {
+		t.Fatalf("unexpected python switcher state after switch: %+v", swPy["python"])
+	}
+	if len(swPy["python"].InstalledVersions) != 2 || swPy["python"].InstalledVersions[0] != "3.13.17" || swPy["python"].InstalledVersions[1] != "3.12.10" {
+		t.Fatalf("unexpected python InstalledVersions: %+v", swPy["python"].InstalledVersions)
+	}
+
+	// Switch back to 3.12 via SwitchRuntime (should use local junction without downloading)
+	if err := eng.SwitchRuntime(t.Context(), nil, "python", "3.12"); err != nil {
+		t.Fatalf("SwitchRuntime python 3.12 failed: %v", err)
+	}
+	if got := eng.ActivePythonVersion(); got != "3.12.10" {
+		t.Fatalf("expected ActivePythonVersion=3.12.10 after SwitchRuntime, got %q", got)
 	}
 }
 
@@ -316,14 +365,16 @@ func TestStoreConcurrentTaskAndSiteAccessNoIOError(t *testing.T) {
 
 func TestResolveLatestForInstalledBranch(t *testing.T) {
 	latest := map[string]string{
-		"node":    "26.13.1",
-		"node:24": "24.22.3",
-		"node:22": "22.23.5",
-		"go":      "1.27.4",
-		"go:1.24": "1.24.13",
-		"go:1.23": "1.23.12",
-		"php":     "8.4.28",
-		"php:8.3": "8.3.37",
+		"node":        "26.13.1",
+		"node:24":     "24.22.3",
+		"node:22":     "22.23.5",
+		"go":          "1.27.4",
+		"go:1.24":     "1.24.13",
+		"go:1.23":     "1.23.12",
+		"php":         "8.4.28",
+		"php:8.3":     "8.3.37",
+		"python":      "3.15.2",
+		"python:3.13": "3.13.17",
 	}
 
 	// Node v24.22.3 installed -> check against v24 branch (no bogus upgrade to 26.13.1)
@@ -346,6 +397,103 @@ func TestResolveLatestForInstalledBranch(t *testing.T) {
 	// PHP 8.3.30 -> latest in 8.3 branch is 8.3.37 (not 8.4.28)
 	if got := resolveLatestForInstalled(latest, "php", "8.3.30", true); got != "8.3.37" {
 		t.Fatalf("expected php:8.3 latest 8.3.37, got %q", got)
+	}
+	// Python 3.13.16 -> latest in 3.13 branch is 3.13.17 (not 3.15.2)
+	if got := resolveLatestForInstalled(latest, "python", "3.13.16", true); got != "3.13.17" {
+		t.Fatalf("expected python:3.13 latest 3.13.17, got %q", got)
+	}
+}
+
+func TestPythonNuGetVersionResolution(t *testing.T) {
+	versions := []string{
+		"3.11.8", "3.11.9",
+		"3.12.10",
+		"3.13.15", "3.13.17",
+		"3.14.9", "3.14.10",
+		"3.15.0-rc3", "3.15.2",
+		"3.16.0-a2",
+	}
+
+	overall, branches := parseNuGetPythonVersions(versions)
+	if overall != "3.15.2" {
+		t.Fatalf("expected overall latest 3.15.2 (ignoring 3.16.0-a2), got %q", overall)
+	}
+	if branches["3.13"] != "3.13.17" || branches["3.11"] != "3.11.9" {
+		t.Fatalf("unexpected branch map: %+v", branches)
+	}
+
+	cases := []struct {
+		req  string
+		want string
+	}{
+		{"", "3.15.2"},
+		{"3.13", "3.13.17"},
+		{"v3.14", "3.14.10"},
+		{"python3.11", "3.11.9"},
+		{"3.13.15", "3.13.15"},
+		{"3.16.0-a2", "3.16.0-a2"},
+	}
+	for _, tc := range cases {
+		got, err := resolvePythonNuGetVersion(versions, tc.req)
+		if err != nil {
+			t.Fatalf("resolvePythonNuGetVersion(%q) unexpected error: %v", tc.req, err)
+		}
+		if got != tc.want {
+			t.Fatalf("resolvePythonNuGetVersion(%q) = %q, want %q", tc.req, got, tc.want)
+		}
+	}
+
+	if _, err := resolvePythonNuGetVersion(versions, "3.99"); err == nil {
+		t.Fatalf("expected error for unknown Python version 3.99")
+	}
+}
+
+func TestInstallPythonArchiveCreatesMultiVersionLayoutAndAliases(t *testing.T) {
+	eng := newTestEngine(t)
+
+	nupkgPath := filepath.Join(t.TempDir(), "python.3.14.10.nupkg")
+	zf, err := os.Create(nupkgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	for name, body := range map[string]string{
+		"tools/python.exe":      "stub-python",
+		"tools/Scripts/pip.exe": "stub-pip",
+		"python.nuspec":         "<package/>",
+	} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zf.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := eng.installPythonArchive(t.Context(), nil, nupkgPath, "3.14.10"); err != nil {
+		t.Fatalf("installPythonArchive failed: %v", err)
+	}
+
+	pyDir := filepath.Join(eng.paths.ToolsDir, "python", "3.14.10")
+	if !fileExists(filepath.Join(pyDir, "python.exe")) {
+		t.Fatalf("expected python.exe in %s", pyDir)
+	}
+	if !fileExists(filepath.Join(pyDir, "python3.exe")) {
+		t.Fatalf("expected python3.exe alias copied in %s", pyDir)
+	}
+	if got := eng.ActivePythonVersion(); got != "3.14.10" {
+		t.Fatalf("expected ActivePythonVersion=3.14.10, got %q", got)
+	}
+	sw := eng.GetSwitchers()["python"]
+	if sw.ActiveVersion != "3.14.10" || sw.ActiveMajor != "3.14" {
+		t.Fatalf("unexpected python switcher state: %+v", sw)
 	}
 }
 

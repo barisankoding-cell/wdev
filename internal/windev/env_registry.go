@@ -263,6 +263,8 @@ func desiredUserPathDirs(paths *Paths) []string {
 		goBin,
 		filepath.Join(paths.ToolsDir, "node", "current"),
 		filepath.Join(paths.ToolsDir, "php", "current"),
+		filepath.Join(paths.ToolsDir, "python", "current"),
+		filepath.Join(paths.ToolsDir, "python", "current", "Scripts"),
 		filepath.Join(paths.ToolsDir, "java", "current", "bin"),
 		filepath.Join(paths.ToolsDir, "postgres", "current", "bin"),
 		filepath.Join(paths.ToolsDir, "redis"),

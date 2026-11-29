@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -148,5 +149,78 @@ func TestAuditIgnoresCacheOnlyDotBunAndSetsBunInstallEnv(t *testing.T) {
 	}
 	if !foundBun {
 		t.Fatalf("expected ~/.bun with bin/bun.exe to be flagged as foreign-dir, got %+v", findingsWithBin)
+	}
+}
+
+func TestAuditIgnoresWindowsAppsPythonAliasAndIncludesPythonPaths(t *testing.T) {
+	eng := newTestEngine(t)
+
+	// 1. WindowsApps python.exe alias must NOT be flagged by audit or returned by FindTool("python")
+	winAppsDir := filepath.Join(t.TempDir(), "AppData", "Local", "Microsoft", "WindowsApps")
+	if err := os.MkdirAll(winAppsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	winAppsPy := filepath.Join(winAppsDir, "python.exe")
+	if err := os.WriteFile(winAppsPy, []byte{}, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	findings := eng.auditToolchainWith(
+		context.Background(),
+		nil,
+		[]string{winAppsDir},
+		nil,
+		filepath.Join(t.TempDir(), "empty-home"),
+		false,
+	)
+	for _, f := range findings {
+		if f.Tool == "python" {
+			t.Fatalf("did not expect WindowsApps python.exe alias to be flagged, got %+v", f)
+		}
+	}
+
+	// 2. Real installed wdev Python dirs must be included in desiredUserPathDirs
+	pyDir := filepath.Join(eng.paths.ToolsDir, "python", "3.13.17")
+	pyScripts := filepath.Join(pyDir, "Scripts")
+	if err := os.MkdirAll(pyScripts, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pyDir, "python.exe"), []byte("py"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateJunction(filepath.Join(eng.paths.ToolsDir, "python", "current"), pyDir); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", winAppsDir)
+	if found := eng.paths.FindTool("python"); found != "" {
+		// Wait: tools/python/current exists now, so FindTool("python") must resolve canonical python/current/python.exe (NOT WindowsApps!)
+		if !strings.Contains(strings.ToLower(found), filepath.Join("python", "current", "python.exe")) {
+			t.Fatalf("expected FindTool(python) to prefer canonical python/current/python.exe, got %q", found)
+		}
+	} else {
+		t.Fatalf("expected FindTool(python) to find canonical python/current/python.exe")
+	}
+
+	desired := desiredUserPathDirs(eng.paths)
+	wantCur := filepath.Join(eng.paths.ToolsDir, "python", "current")
+	wantScripts := filepath.Join(wantCur, "Scripts")
+	var hasCur, hasScripts bool
+	for _, p := range desired {
+		if strings.EqualFold(p, wantCur) {
+			hasCur = true
+		}
+		if strings.EqualFold(p, wantScripts) {
+			hasScripts = true
+		}
+	}
+	if !hasCur || !hasScripts {
+		t.Fatalf("expected python/current and python/current/Scripts in desiredUserPathDirs, got %v", desired)
+	}
+
+	// Verify FindTool returns empty when only WindowsApps alias is on PATH and no canonical python exists
+	_ = os.Remove(filepath.Join(eng.paths.ToolsDir, "python", "current"))
+	if found := eng.paths.FindTool("python"); found != "" {
+		t.Fatalf("expected FindTool(python) to ignore WindowsApps alias, got %q", found)
 	}
 }

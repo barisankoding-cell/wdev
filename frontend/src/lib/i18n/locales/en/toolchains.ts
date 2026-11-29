@@ -23,6 +23,7 @@ export const toolchainsEn = {
 		rust: 'Modern Rust compiler toolchain with blazing-fast Mold linker and Sccache compiler cache.',
 		go: 'Latest official Go language compiler and toolchain in /usr/local/go.',
 		node: 'Modern v8 LTS JavaScript runtime with npm package manager in /usr/local/lib/nodejs.',
+		python: 'Multi-version Python interpreter with pip and venv support.',
 		java: 'Multi-version OpenJDK Java Development Kit (JDK 17, 21 LTS, and 25).',
 		flutter: 'Cross-platform UI framework for Android, Web, and Desktop in /usr/local/flutter.',
 		android: 'Command Line Tools, Platform Tools, and SDK Platform API in /usr/local/android-sdk.',

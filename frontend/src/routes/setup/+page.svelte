@@ -46,6 +46,7 @@
 		defaultVersion?: string;
 		isVariantSelector?: boolean;
 		modes?: ServerMode[];
+		winDevOnly?: boolean;
 	}
 
 	interface ModularCategory {
@@ -121,6 +122,14 @@
 					component: 'rust',
 					label: t('setup.items.rust.label'),
 					description: t('setup.items.rust.description')
+				},
+				{
+					component: 'python',
+					label: t('setup.items.python.label'),
+					description: t('setup.items.python.description'),
+					versions: ['3.15', '3.14', '3.13', '3.12', '3.11'],
+					defaultVersion: '3.14',
+					winDevOnly: true
 				},
 				{
 					component: 'java',
@@ -344,6 +353,7 @@
 		'node',
 		'go',
 		'rust',
+		'python',
 		'java',
 		'nginx',
 		'php',
@@ -370,6 +380,7 @@
 	let selectedComponents = $state<Record<string, boolean>>({});
 	let selectedVersions = $state<Record<string, string>>({
 		node: '22',
+		python: '3.14',
 		java: '21',
 		postgres: '18',
 		php: '8.4',
@@ -400,6 +411,9 @@
 		let count = 0;
 		for (const cat of modularCategories) {
 			for (const item of cat.items) {
+				if (item.winDevOnly && !cp.isWinDev) {
+					continue;
+				}
 				if (cp.isWinDev && !winDevSupported.has(item.component)) {
 					continue;
 				}
@@ -417,6 +431,7 @@
 				...cat,
 				items: cat.items.filter(
 					(item) =>
+						(!item.winDevOnly || cp.isWinDev) &&
 						(!cp.isWinDev || winDevSupported.has(item.component)) &&
 						(showAllComponents || !item.modes || item.modes.includes(activeMode))
 				)
@@ -556,6 +571,12 @@
 		const nodeVer = statuses.node?.version?.replace(/^v/, '').split('.')[0];
 		if (nodeVer && ['24', '22', '20'].includes(nodeVer)) {
 			next.node = nodeVer;
+		}
+
+		const pyRaw = statuses.python?.version?.trim();
+		const pyVer = pyRaw?.split('.').slice(0, 2).join('.');
+		if (pyVer && ['3.15', '3.14', '3.13', '3.12', '3.11'].includes(pyVer)) {
+			next.python = pyVer;
 		}
 
 		const javaRaw = statuses.java?.version?.trim();
