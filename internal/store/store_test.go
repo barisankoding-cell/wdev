@@ -343,3 +343,40 @@ func TestSiteAppsCRUDAndSyncFromDiskPreservesRuntime(t *testing.T) {
 		t.Fatalf("expected deleted site app nil, got=%+v err=%v", after, err)
 	}
 }
+
+func TestListAndGetCFRoutesHandlesNullCreatedAt(t *testing.T) {
+	tmp := t.TempDir()
+	db, err := New(filepath.Join(tmp, "cf-null-time.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	_, err = db.db.Exec(`
+		INSERT INTO cf_routes (profile_name, local_domain, hostname, service_url, http_host_header, no_tls_verify, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+		"kantor", "app.local", "app.example.com", "http://127.0.0.1:8080", "app.local", 0,
+	)
+	if err != nil {
+		t.Fatalf("insert cf_routes with NULL created_at: %v", err)
+	}
+
+	routes, err := db.ListCFRoutes("")
+	if err != nil {
+		t.Fatalf("ListCFRoutes failed with NULL created_at: %v", err)
+	}
+	if len(routes) != 1 {
+		t.Fatalf("expected 1 route, got %d (%+v)", len(routes), routes)
+	}
+	if routes[0].LocalDomain != "app.local" || routes[0].Hostname != "app.example.com" || !routes[0].CreatedAt.IsZero() {
+		t.Fatalf("unexpected route scanned: %+v", routes[0])
+	}
+
+	one, found, err := db.GetCFRouteByLocalDomain("app.local")
+	if err != nil || !found {
+		t.Fatalf("GetCFRouteByLocalDomain failed: found=%v err=%v", found, err)
+	}
+	if one.ProfileName != "kantor" || one.Hostname != "app.example.com" {
+		t.Fatalf("unexpected single route scanned: %+v", one)
+	}
+}

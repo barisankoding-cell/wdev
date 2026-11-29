@@ -162,11 +162,11 @@ func (e *Engine) Close() {
 	e.StopAllServices()
 }
 
-func (e *Engine) Paths() *Paths { return e.paths }
-func (e *Engine) Store() *store.Store { return e.store }
-func (e *Engine) Runner() *runner.Runner { return e.runner }
+func (e *Engine) Paths() *Paths                  { return e.paths }
+func (e *Engine) Store() *store.Store            { return e.store }
+func (e *Engine) Runner() *runner.Runner         { return e.runner }
 func (e *Engine) CFManager() *cloudflare.Manager { return e.cfMgr }
-func (e *Engine) AuthManager() *auth.Manager { return e.authMgr }
+func (e *Engine) AuthManager() *auth.Manager     { return e.authMgr }
 
 func (e *Engine) wireCloudflareHooks() {
 	if e.cfMgr == nil {
@@ -240,13 +240,7 @@ func (e *Engine) cfIsServiceEnabled(unit string) bool {
 }
 
 func (e *Engine) cfAnyProcActive() bool {
-	st := e.cfMgr.GetStatus()
-	for _, p := range st.ProfileDetails {
-		if e.procMgr.IsRunning(cfProcKey(p.Name)) {
-			return true
-		}
-	}
-	return false
+	return e.procMgr.IsPrefixRunning("cf:")
 }
 
 func (e *Engine) cfControlProfile(profile, unit, action string) (string, error) {
@@ -294,7 +288,10 @@ func (e *Engine) cfBuildArgsForProfile(profile string) ([]string, error) {
 		return nil, fmt.Errorf("file konfigurasi tunnel untuk profil %q tidak ditemukan", profile)
 	}
 	args := []string{"tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0", "--config", cfgFile}
-	certFile := filepath.Join(e.cfg.WdevEtc, "cloudflare", "accounts", profile+".pem")
+	certFile := filepath.Join(e.cfg.WdevEtc, "cloudflare", "accounts", profile+".cert")
+	if !fileExists(certFile) {
+		certFile = filepath.Join(e.cfg.WdevEtc, "cloudflare", "accounts", profile+".pem")
+	}
 	if fileExists(certFile) {
 		args = append(args, "--origincert", certFile)
 	}

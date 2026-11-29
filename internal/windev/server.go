@@ -1000,7 +1000,19 @@ func (s *Server) handleUpdaterApply(w http.ResponseWriter, r *http.Request) {
 // --- Cloudflare Tunnel Handlers ---
 
 func (s *Server) handleCFStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.engine.cfMgr.GetStatus())
+	st := s.engine.cfMgr.GetStatus()
+	if st.Profiles == nil {
+		st.Profiles = []string{}
+	}
+	if st.ProfileDetails == nil {
+		st.ProfileDetails = []cloudflare.ProfileInfo{}
+	}
+	if st.Exposures == nil {
+		st.Exposures = []cloudflare.Exposure{}
+	}
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) handleCFZones(w http.ResponseWriter, r *http.Request) {
@@ -1029,12 +1041,21 @@ func (s *Server) handleCFExpose(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	opts.DeferServiceRestart = true
 	res, err := s.engine.cfMgr.ExposeWithOptions(opts)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	var pendingProfiles []string
+	if res.PendingRestartProfile != "" {
+		pendingProfiles = []string{res.PendingRestartProfile}
+	}
+	s.scheduleCFDeferredRestart(pendingProfiles, res.PendingRestartLegacy)
 }
 
 func (s *Server) handleCFUnexpose(w http.ResponseWriter, r *http.Request) {
@@ -1046,12 +1067,26 @@ func (s *Server) handleCFUnexpose(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, err := s.engine.cfMgr.UnexposeWithResult(req.LocalDomain, req.Profile)
+	res, err := s.engine.cfMgr.UnexposeWithOptions(req.LocalDomain, req.Profile, true)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	s.scheduleCFDeferredRestart(res.PendingRestartProfiles, res.PendingRestartLegacy)
+}
+
+func (s *Server) scheduleCFDeferredRestart(profiles []string, legacy bool) {
+	if (len(profiles) == 0 && !legacy) || s.engine == nil || s.engine.cfMgr == nil {
+		return
+	}
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		s.engine.cfMgr.ApplyDeferredRestart(profiles, legacy)
+	}()
 }
 
 func (s *Server) handleCFRegisterToken(w http.ResponseWriter, r *http.Request) {

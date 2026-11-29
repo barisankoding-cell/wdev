@@ -64,6 +64,7 @@ type Server struct {
 	mux            *http.ServeMux
 	orcaSyncCancel context.CancelFunc
 	portDeps       *portProbeDeps
+	cfRestartDelay time.Duration
 }
 
 func New(
@@ -2141,6 +2142,8 @@ func (s *Server) handleCFStatus(w http.ResponseWriter, r *http.Request) {
 	if st.Exposures == nil {
 		st.Exposures = []cloudflare.Exposure{}
 	}
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
 	writeJSON(w, http.StatusOK, st)
 }
 
@@ -2149,17 +2152,42 @@ func (s *Server) handleCFExpose(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w, r)
 		return
 	}
-	var payload cloudflare.ExposeOptions
+	var payload struct {
+		cloudflare.ExposeOptions
+		SudoPass string `json:"sudo_pass"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeError(w, http.StatusBadRequest, "Payload tidak valid")
 		return
 	}
-	res, err := s.cfMgr.ExposeWithOptions(payload)
+	if payload.SudoPass != "" {
+		if !s.verifySudoPasswordWithRateLimit(w, r, payload.SudoPass, "Password sudo tidak valid: ") {
+			return
+		}
+	}
+	opts := payload.ExposeOptions
+	opts.DeferServiceRestart = true
+	res, err := s.cfMgr.ExposeWithOptions(opts)
 	if err != nil {
+		if errors.Is(err, cloudflare.ErrSudoRequired) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status":  "sudo_required",
+				"message": "Memperbarui konfigurasi vhost Nginx & rute Cloudflare Tunnel memerlukan hak akses administrator (sudo).",
+			})
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	var pendingProfiles []string
+	if res.PendingRestartProfile != "" {
+		pendingProfiles = []string{res.PendingRestartProfile}
+	}
+	s.scheduleCFDeferredRestart(pendingProfiles, res.PendingRestartLegacy)
 }
 
 func (s *Server) handleCFUnexpose(w http.ResponseWriter, r *http.Request) {
@@ -2170,17 +2198,48 @@ func (s *Server) handleCFUnexpose(w http.ResponseWriter, r *http.Request) {
 	var payload struct {
 		LocalDomain string `json:"local_domain"`
 		Profile     string `json:"profile"`
+		SudoPass    string `json:"sudo_pass"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeError(w, http.StatusBadRequest, "Payload tidak valid")
 		return
 	}
-	res, err := s.cfMgr.UnexposeWithResult(payload.LocalDomain, payload.Profile)
+	if payload.SudoPass != "" {
+		if !s.verifySudoPasswordWithRateLimit(w, r, payload.SudoPass, "Password sudo tidak valid: ") {
+			return
+		}
+	}
+	res, err := s.cfMgr.UnexposeWithOptions(payload.LocalDomain, payload.Profile, true)
 	if err != nil {
+		if errors.Is(err, cloudflare.ErrSudoRequired) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status":  "sudo_required",
+				"message": "Menghapus rute Cloudflare Tunnel memerlukan hak akses administrator (sudo).",
+			})
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	s.scheduleCFDeferredRestart(res.PendingRestartProfiles, res.PendingRestartLegacy)
+}
+
+func (s *Server) scheduleCFDeferredRestart(profiles []string, legacy bool) {
+	if (len(profiles) == 0 && !legacy) || s.cfMgr == nil {
+		return
+	}
+	delay := s.cfRestartDelay
+	if delay <= 0 {
+		delay = 350 * time.Millisecond
+	}
+	go func() {
+		time.Sleep(delay)
+		s.cfMgr.ApplyDeferredRestart(profiles, legacy)
+	}()
 }
 
 func (s *Server) handleCFProfileZones(w http.ResponseWriter, r *http.Request) {

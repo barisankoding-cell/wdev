@@ -792,3 +792,49 @@ func TestPHPExtensionDiscoveryAndIniToggle(t *testing.T) {
 		t.Fatalf("expected sockets disabled in php.ini, got:\n%s", string(iniAfter2))
 	}
 }
+
+func TestCloudflareStatusNoRecursionAndExposeDeferred(t *testing.T) {
+	eng := newTestEngine(t)
+	srv := NewServer(eng)
+
+	// Guard against recursive GetStatus -> cfIsServiceActive("cloudflared") -> cfAnyProcActive -> GetStatus
+	if eng.cfIsServiceActive("cloudflared") {
+		t.Fatalf("expected cfIsServiceActive(cloudflared) to be false when no cf process is running")
+	}
+
+	routesDir := filepath.Join(eng.cfg.WdevEtc, "cloudflare", "routes")
+	accountsDir := filepath.Join(eng.cfg.WdevEtc, "cloudflare", "accounts")
+	if err := os.MkdirAll(routesDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(accountsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(routesDir, "kantor.yml"), []byte("ingress:\n  - service: http_status:404\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(accountsDir, "kantor.cert")
+	if err := os.WriteFile(certPath, []byte("cert"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args, err := eng.cfBuildArgsForProfile("kantor")
+	if err != nil {
+		t.Fatalf("cfBuildArgsForProfile: %v", err)
+	}
+	if !strings.Contains(strings.Join(args, " "), certPath) {
+		t.Fatalf("expected --origincert %s in args, got %v", certPath, args)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/cloudflare/status", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/cloudflare/status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Fatalf("expected Cache-Control no-store, got %q", cc)
+	}
+	if !strings.Contains(rec.Body.String(), `"exposures":[]`) {
+		t.Fatalf("expected normalized empty exposures slice, got %s", rec.Body.String())
+	}
+}

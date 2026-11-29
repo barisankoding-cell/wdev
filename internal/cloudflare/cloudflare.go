@@ -22,8 +22,8 @@ import (
 )
 
 var (
-	cfHostRe    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
-	cfProfileRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+	cfHostRe     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	cfProfileRe  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 	cfLoginURLRe = regexp.MustCompile(`https://dash\.cloudflare\.com/[^\s"'<>]+`)
 
 	// ErrSudoRequired menandakan operasi sistem membutuhkan password sudo saat wdev tidak berjalan sebagai root.
@@ -79,7 +79,7 @@ type Manager struct {
 	reloadNginxFn       func() error
 	skipNginxExec       bool
 
-	loginMu sync.Mutex
+	loginMu       sync.Mutex
 	loginSessions map[string]*LoginSession
 }
 
@@ -147,31 +147,38 @@ type TunnelStatus struct {
 
 // ExposeOptions mengonfigurasi pembuatan rule ingress Cloudflare untuk vhost atau layanan lokal.
 type ExposeOptions struct {
-	LocalDomain    string  `json:"local_domain"`
-	PublicHost     string  `json:"public_host"`
-	Profile        string  `json:"profile"`
-	ServiceURL     string  `json:"service_url,omitempty"`
-	HTTPHostHeader *string `json:"http_host_header,omitempty"`
-	NoTLSVerify    *bool   `json:"no_tls_verify,omitempty"`
-	Overwrite      bool    `json:"overwrite,omitempty"`
+	LocalDomain         string  `json:"local_domain"`
+	PublicHost          string  `json:"public_host"`
+	Profile             string  `json:"profile"`
+	ServiceURL          string  `json:"service_url,omitempty"`
+	HTTPHostHeader      *string `json:"http_host_header,omitempty"`
+	NoTLSVerify         *bool   `json:"no_tls_verify,omitempty"`
+	Overwrite           bool    `json:"overwrite,omitempty"`
+	DeferServiceRestart bool    `json:"-"`
 }
 
 // ExposeResult merangkum hasil pembuatan exposure Cloudflare.
 type ExposeResult struct {
-	Status     string `json:"status"`
-	Profile    string `json:"profile"`
-	PublicHost string `json:"public_host"`
-	ServiceURL string `json:"service_url"`
-	DNSWarning string `json:"dns_warning,omitempty"`
+	Status                string        `json:"status"`
+	Profile               string        `json:"profile"`
+	PublicHost            string        `json:"public_host"`
+	ServiceURL            string        `json:"service_url"`
+	DNSWarning            string        `json:"dns_warning,omitempty"`
+	TunnelStatus          *TunnelStatus `json:"tunnel_status,omitempty"`
+	PendingRestartProfile string        `json:"-"`
+	PendingRestartLegacy  bool          `json:"-"`
 }
 
 // UnexposeResult merangkum hasil penghapusan exposure Cloudflare beserta status pembersihan DNS.
 type UnexposeResult struct {
-	Status     string `json:"status"`
-	Profile    string `json:"profile,omitempty"`
-	PublicHost string `json:"public_host,omitempty"`
-	DNSDeleted bool   `json:"dns_deleted,omitempty"`
-	DNSWarning string `json:"dns_warning,omitempty"`
+	Status                 string        `json:"status"`
+	Profile                string        `json:"profile,omitempty"`
+	PublicHost             string        `json:"public_host,omitempty"`
+	DNSDeleted             bool          `json:"dns_deleted,omitempty"`
+	DNSWarning             string        `json:"dns_warning,omitempty"`
+	TunnelStatus           *TunnelStatus `json:"tunnel_status,omitempty"`
+	PendingRestartProfiles []string      `json:"-"`
+	PendingRestartLegacy   bool          `json:"-"`
 }
 
 // New menginisialisasi cloudflare.Manager dengan konfigurasi dan SQLite store.
@@ -542,8 +549,12 @@ func (m *Manager) collectExposures() []Exposure {
 				if prof == "" {
 					prof = "default"
 				}
+				localDomain := strings.TrimSpace(r.LocalDomain)
+				if localDomain == "" {
+					localDomain = key
+				}
 				byLocal[key] = Exposure{
-					LocalDomain:    r.LocalDomain,
+					LocalDomain:    localDomain,
 					PublicHost:     r.Hostname,
 					Profile:        prof,
 					ServiceURL:     r.ServiceURL,
@@ -686,20 +697,15 @@ func (m *Manager) ExposeWithOptions(opts ExposeOptions) (*ExposeResult, error) {
 			return nil, fmt.Errorf("gagal memperbarui ingress tunnel via Cloudflare API: %w", err)
 		}
 
-		_ = os.WriteFile(filepath.Join(m.exposuresDir(), localDomain), []byte(publicHost+"\n"), 0644)
-		if m.store != nil {
-			_ = m.store.SaveCFRoute(store.CFRoute{
-				ProfileName:    profile,
-				LocalDomain:    localDomain,
-				Hostname:       publicHost,
-				ServiceURL:     serviceURL,
-				HTTPHostHeader: httpHostHeader,
-				NoTLSVerify:    noTLSVerify,
-			})
-		}
-		m.removeLocalExposureTrackers(staleSameProfLocals)
-		for _, pair := range staleNginxAliases {
-			m.removeLocalVHostAlias(pair[0], pair[1])
+		if err := m.persistExposureRecord(store.CFRoute{
+			ProfileName:    profile,
+			LocalDomain:    localDomain,
+			Hostname:       publicHost,
+			ServiceURL:     serviceURL,
+			HTTPHostHeader: httpHostHeader,
+			NoTLSVerify:    noTLSVerify,
+		}, staleSameProfLocals, staleNginxAliases); err != nil {
+			return nil, err
 		}
 
 		dnsWarning := ""
@@ -707,11 +713,12 @@ func (m *Manager) ExposeWithOptions(opts ExposeOptions) (*ExposeResult, error) {
 			dnsWarning = fmt.Sprintf("Rute tunnel remote disimpan, namun sinkronisasi DNS CNAME via API gagal: %s", dnsErr.Error())
 		}
 		return &ExposeResult{
-			Status:     "exposed",
-			Profile:    profile,
-			PublicHost: publicHost,
-			ServiceURL: serviceURL,
-			DNSWarning: dnsWarning,
+			Status:       "exposed",
+			Profile:      profile,
+			PublicHost:   publicHost,
+			ServiceURL:   serviceURL,
+			DNSWarning:   dnsWarning,
+			TunnelStatus: m.normalizedTunnelStatus(),
 		}, nil
 	}
 
@@ -776,22 +783,15 @@ func (m *Manager) ExposeWithOptions(opts ExposeOptions) (*ExposeResult, error) {
 		return nil, fmt.Errorf("gagal menulis konfigurasi tunnel (%s): %w", targetConfig, err)
 	}
 
-	// Tulis penanda legacy /etc/wdev/exposures agar SyncFromDisk & site.DeleteSite tetap sinkron
-	_ = os.WriteFile(filepath.Join(m.exposuresDir(), localDomain), []byte(publicHost+"\n"), 0644)
-
-	if m.store != nil {
-		_ = m.store.SaveCFRoute(store.CFRoute{
-			ProfileName:    profile,
-			LocalDomain:    localDomain,
-			Hostname:       publicHost,
-			ServiceURL:     serviceURL,
-			HTTPHostHeader: httpHostHeader,
-			NoTLSVerify:    noTLSVerify,
-		})
-	}
-	m.removeLocalExposureTrackers(staleSameProfLocals)
-	for _, pair := range staleNginxAliases {
-		m.removeLocalVHostAlias(pair[0], pair[1])
+	if err := m.persistExposureRecord(store.CFRoute{
+		ProfileName:    profile,
+		LocalDomain:    localDomain,
+		Hostname:       publicHost,
+		ServiceURL:     serviceURL,
+		HTTPHostHeader: httpHostHeader,
+		NoTLSVerify:    noTLSVerify,
+	}, staleSameProfLocals, staleNginxAliases); err != nil {
+		return nil, err
 	}
 
 	dnsWarning := ""
@@ -832,27 +832,37 @@ func (m *Manager) ExposeWithOptions(opts ExposeOptions) (*ExposeResult, error) {
 		}
 	}
 
+	pendingRestartProfile := ""
+	pendingRestartLegacy := false
+
 	// Pastikan env & runner template terpasang dan restart layanan profil jika ada
 	if profExists {
 		_ = m.writeProfileRunnerFiles(profInfo)
 		unit := profileServiceUnit(profile)
 		if m.isRunnerReady() {
 			if m.isServiceActiveFn(unit) {
-				_, _ = m.controlServiceUnit(profile, unit, "restart")
+				pendingProfiles, pendingLegacy := m.restartOrDeferServices([]string{profile}, false, opts.DeferServiceRestart)
+				if len(pendingProfiles) > 0 {
+					pendingRestartProfile = pendingProfiles[0]
+				}
+				pendingRestartLegacy = pendingLegacy
 			} else if profInfo.HasCredentials {
 				_, _ = m.controlServiceUnit(profile, unit, "enable-now")
 			}
 		}
 	} else if m.isServiceActiveFn("cloudflared") {
-		_, _ = m.controlServiceUnit("", "cloudflared", "restart")
+		_, pendingRestartLegacy = m.restartOrDeferServices(nil, true, opts.DeferServiceRestart)
 	}
 
 	return &ExposeResult{
-		Status:     "exposed",
-		Profile:    profile,
-		PublicHost: publicHost,
-		ServiceURL: serviceURL,
-		DNSWarning: dnsWarning,
+		Status:                "exposed",
+		Profile:               profile,
+		PublicHost:            publicHost,
+		ServiceURL:            serviceURL,
+		DNSWarning:            dnsWarning,
+		TunnelStatus:          m.normalizedTunnelStatus(),
+		PendingRestartProfile: pendingRestartProfile,
+		PendingRestartLegacy:  pendingRestartLegacy,
 	}, nil
 }
 
@@ -869,6 +879,11 @@ func (m *Manager) UnexposeWithProfile(localDomain, profile string) error {
 
 // UnexposeWithResult menghapus exposure beserta aturan ingress lokal/remote dan opsional membersihkan DNS CNAME via API Token.
 func (m *Manager) UnexposeWithResult(localDomain, profile string) (*UnexposeResult, error) {
+	return m.UnexposeWithOptions(localDomain, profile, false)
+}
+
+// UnexposeWithOptions menghapus exposure dan opsional menunda restart layanan cloudflared agar respons HTTP tidak terputus.
+func (m *Manager) UnexposeWithOptions(localDomain, profile string, deferRestart bool) (*UnexposeResult, error) {
 	localDomain = strings.ToLower(strings.TrimSpace(localDomain))
 	if err := validateCFHost(localDomain, "local_domain"); err != nil {
 		return nil, err
@@ -910,10 +925,14 @@ func (m *Manager) UnexposeWithResult(localDomain, profile string) (*UnexposeResu
 		}
 	}
 
-	if m.store != nil {
-		_ = m.store.DeleteCFRouteByLocalDomain(localDomain)
+	if err := m.removeExposureMarker(localDomain); err != nil {
+		return nil, fmt.Errorf("gagal menghapus penanda exposure (%s): %w", localDomain, err)
 	}
-	_ = os.Remove(expFile)
+	if m.store != nil {
+		if err := m.store.DeleteCFRouteByLocalDomain(localDomain); err != nil {
+			return nil, fmt.Errorf("gagal menghapus rute exposure dari database: %w", err)
+		}
+	}
 
 	// Kumpulkan seluruh file konfigurasi YAML yang perlu dibersihkan
 	var yamlTargets []string
@@ -964,7 +983,9 @@ func (m *Manager) UnexposeWithResult(localDomain, profile string) (*UnexposeResu
 		newRules = append(newRules, IngressRule{Service: "http_status:404"})
 		cfg.Ingress = newRules
 		if outData, err := yaml.Marshal(&cfg); err == nil {
-			_ = m.writeConfigFile(configFile, outData, 0644)
+			if writeErr := m.writeConfigFile(configFile, outData, 0644); writeErr != nil {
+				return nil, fmt.Errorf("gagal menulis konfigurasi tunnel (%s): %w", configFile, writeErr)
+			}
 		}
 		if strings.HasPrefix(configFile, m.routesDir()) && strings.HasSuffix(configFile, ".yml") {
 			pName := strings.TrimSuffix(filepath.Base(configFile), ".yml")
@@ -972,24 +993,18 @@ func (m *Manager) UnexposeWithResult(localDomain, profile string) (*UnexposeResu
 		}
 	}
 
-	for _, prof := range changedProfiles {
-		unit := profileServiceUnit(prof)
-		if m.isServiceActiveFn(unit) {
-			_, _ = m.controlServiceUnit(prof, unit, "restart")
-		}
-	}
-	if m.isServiceActiveFn("cloudflared") {
-		_, _ = m.controlServiceUnit("", "cloudflared", "restart")
-	}
+	pendingProfiles, pendingLegacy := m.restartOrDeferServices(changedProfiles, true, deferRestart)
 
 	if publicHost != "" {
 		m.removeLocalVHostAlias(localDomain, publicHost)
 	}
 
 	res := &UnexposeResult{
-		Status:     "unexposed",
-		Profile:    routeProfile,
-		PublicHost: publicHost,
+		Status:                 "unexposed",
+		Profile:                routeProfile,
+		PublicHost:             publicHost,
+		PendingRestartProfiles: pendingProfiles,
+		PendingRestartLegacy:   pendingLegacy,
 	}
 	if apiToken != "" && publicHost != "" {
 		targetCNAME := ""
@@ -1004,8 +1019,109 @@ func (m *Manager) UnexposeWithResult(localDomain, profile string) (*UnexposeResu
 			res.DNSWarning = fmt.Sprintf("Exposure dihapus, namun pembersihan DNS CNAME di Cloudflare gagal: %s", dnsErr.Error())
 		}
 	}
+	res.TunnelStatus = m.normalizedTunnelStatus()
 
 	return res, nil
+}
+
+// ApplyDeferredRestart menjalankan ulang unit layanan cloudflared yang tertunda setelah respons HTTP selesai dikirim.
+func (m *Manager) ApplyDeferredRestart(profiles []string, legacy bool) {
+	_, _ = m.restartOrDeferServices(profiles, legacy, false)
+}
+
+func (m *Manager) normalizedTunnelStatus() *TunnelStatus {
+	st := m.GetStatus()
+	if st.Profiles == nil {
+		st.Profiles = []string{}
+	}
+	if st.ProfileDetails == nil {
+		st.ProfileDetails = []ProfileInfo{}
+	}
+	if st.Exposures == nil {
+		st.Exposures = []Exposure{}
+	}
+	return &st
+}
+
+func (m *Manager) persistExposureRecord(route store.CFRoute, staleSameProfLocals []string, staleNginxAliases [][2]string) error {
+	if m.store != nil {
+		if err := m.store.SaveCFRoute(route); err != nil {
+			return fmt.Errorf("gagal menyimpan rute exposure ke database: %w", err)
+		}
+		_ = m.writeExposureMarker(route.LocalDomain, route.Hostname)
+	} else if err := m.writeExposureMarker(route.LocalDomain, route.Hostname); err != nil {
+		return fmt.Errorf("gagal menulis penanda exposure (%s): %w", route.LocalDomain, err)
+	}
+
+	m.removeLocalExposureTrackers(staleSameProfLocals)
+	for _, pair := range staleNginxAliases {
+		m.removeLocalVHostAlias(pair[0], pair[1])
+	}
+	return nil
+}
+
+func (m *Manager) writeExposureMarker(localDomain, publicHost string) error {
+	dir := m.exposuresDir()
+	_ = os.MkdirAll(dir, 0755)
+	markerPath := filepath.Join(dir, localDomain)
+	content := []byte(publicHost + "\n")
+	if err := os.WriteFile(markerPath, content, 0644); err == nil {
+		return nil
+	} else if m.store == nil || os.IsPermission(err) {
+		return m.writeConfigFile(markerPath, content, 0644)
+	} else {
+		return err
+	}
+}
+
+func (m *Manager) removeExposureMarker(localDomain string) error {
+	clean := strings.ToLower(strings.TrimSpace(localDomain))
+	if clean == "" {
+		return nil
+	}
+	markerPath := filepath.Join(m.exposuresDir(), clean)
+	err := os.Remove(markerPath)
+	if err == nil || os.IsNotExist(err) {
+		return nil
+	}
+	if os.IsPermission(err) {
+		_, privErr := m.runPrivileged("rm", "-f", markerPath)
+		return privErr
+	}
+	return err
+}
+
+func (m *Manager) restartOrDeferServices(profiles []string, includeLegacy bool, deferRestart bool) ([]string, bool) {
+	var pendingProfiles []string
+	pendingLegacy := false
+	seen := make(map[string]struct{}, len(profiles))
+	for _, rawProf := range profiles {
+		prof := normalizeCFProfile(rawProf)
+		if prof == "" {
+			continue
+		}
+		if _, ok := seen[prof]; ok {
+			continue
+		}
+		seen[prof] = struct{}{}
+		unit := profileServiceUnit(prof)
+		if !m.isServiceActiveFn(unit) {
+			continue
+		}
+		if deferRestart {
+			pendingProfiles = append(pendingProfiles, prof)
+		} else {
+			_, _ = m.controlServiceUnit(prof, unit, "restart")
+		}
+	}
+	if includeLegacy && m.isServiceActiveFn("cloudflared") {
+		if deferRestart {
+			pendingLegacy = true
+		} else {
+			_, _ = m.controlServiceUnit("", "cloudflared", "restart")
+		}
+	}
+	return pendingProfiles, pendingLegacy
 }
 
 func (m *Manager) removeLocalExposureTrackers(locals []string) {
@@ -1017,7 +1133,7 @@ func (m *Manager) removeLocalExposureTrackers(locals []string) {
 		if m.store != nil {
 			_ = m.store.DeleteCFRouteByLocalDomain(clean)
 		}
-		_ = os.Remove(filepath.Join(m.exposuresDir(), clean))
+		_ = m.removeExposureMarker(clean)
 	}
 }
 
@@ -1034,7 +1150,7 @@ func (m *Manager) clearLocalOrRemoteRouteOnly(localDomain, profile, publicHost s
 	if m.store != nil {
 		_ = m.store.DeleteCFRouteByLocalDomain(localDomain)
 	}
-	_ = os.Remove(filepath.Join(m.exposuresDir(), localDomain))
+	_ = m.removeExposureMarker(localDomain)
 
 	cfgFile := m.routeConfigPath(cleanProfile)
 	if data, err := os.ReadFile(cfgFile); err == nil {

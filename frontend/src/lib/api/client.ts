@@ -473,14 +473,15 @@ export const api = {
 		}),
 
 	// Cloudflare
-	getCFStatus: () => apiFetch<TunnelStatus>('/api/cloudflare/status'),
+	getCFStatus: () => apiFetch<TunnelStatus>('/api/cloudflare/status', { cache: 'no-store' }),
 	exposeCF: (
 		local_domain: string,
 		public_host: string,
 		profile = '',
 		service_url = '',
 		no_tls_verify?: boolean,
-		overwrite = false
+		overwrite = false,
+		sudo_pass = ''
 	) =>
 		apiFetch<CFExposeResult>('/api/cloudflare/expose', {
 			method: 'POST',
@@ -490,7 +491,8 @@ export const api = {
 				profile,
 				...(service_url ? { service_url } : {}),
 				...(no_tls_verify !== undefined ? { no_tls_verify } : {}),
-				...(overwrite ? { overwrite: true } : {})
+				...(overwrite ? { overwrite: true } : {}),
+				...(sudo_pass ? { sudo_pass } : {})
 			})
 		}),
 	checkCFHost: (profile: string, host: string, local_domain = '') => {
@@ -498,10 +500,14 @@ export const api = {
 		if (local_domain) params.set('local_domain', local_domain);
 		return apiFetch<CFHostCheckResult>(`/api/cloudflare/check-host?${params.toString()}`);
 	},
-	unexposeCF: (local_domain: string, profile = '') =>
+	unexposeCF: (local_domain: string, profile = '', sudo_pass = '') =>
 		apiFetch<CFUnexposeResult>('/api/cloudflare/unexpose', {
 			method: 'POST',
-			body: JSON.stringify({ local_domain, ...(profile ? { profile } : {}) })
+			body: JSON.stringify({
+				local_domain,
+				...(profile ? { profile } : {}),
+				...(sudo_pass ? { sudo_pass } : {})
+			})
 		}),
 	listCFProfileZones: (profile: string) =>
 		apiFetch<{ profile: string; zones: CFZoneInfo[] }>(

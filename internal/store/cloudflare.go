@@ -149,8 +149,12 @@ func (s *Store) ListCFRoutes(profileName string) ([]CFRoute, error) {
 	for rows.Next() {
 		var r CFRoute
 		var noTLS int
-		if err := rows.Scan(&r.ID, &r.ProfileName, &r.LocalDomain, &r.Hostname, &r.ServiceURL, &r.HTTPHostHeader, &noTLS, &r.CreatedAt); err != nil {
+		var createdAt sql.NullTime
+		if err := rows.Scan(&r.ID, &r.ProfileName, &r.LocalDomain, &r.Hostname, &r.ServiceURL, &r.HTTPHostHeader, &noTLS, &createdAt); err != nil {
 			return nil, err
+		}
+		if createdAt.Valid {
+			r.CreatedAt = createdAt.Time
 		}
 		r.NoTLSVerify = (noTLS == 1)
 		out = append(out, r)
@@ -166,16 +170,20 @@ func (s *Store) GetCFRouteByLocalDomain(localDomain string) (CFRoute, bool, erro
 	key := strings.ToLower(strings.TrimSpace(localDomain))
 	var r CFRoute
 	var noTLS int
+	var createdAt sql.NullTime
 	err := s.db.QueryRow(
 		`SELECT id, profile_name, local_domain, hostname, service_url, http_host_header, no_tls_verify, created_at
 		 FROM cf_routes WHERE lower(local_domain) = ? OR lower(hostname) = ? LIMIT 1`,
 		key, key,
-	).Scan(&r.ID, &r.ProfileName, &r.LocalDomain, &r.Hostname, &r.ServiceURL, &r.HTTPHostHeader, &noTLS, &r.CreatedAt)
+	).Scan(&r.ID, &r.ProfileName, &r.LocalDomain, &r.Hostname, &r.ServiceURL, &r.HTTPHostHeader, &noTLS, &createdAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return CFRoute{}, false, nil
 		}
 		return CFRoute{}, false, err
+	}
+	if createdAt.Valid {
+		r.CreatedAt = createdAt.Time
 	}
 	r.NoTLSVerify = (noTLS == 1)
 	return r, true, nil

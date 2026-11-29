@@ -520,10 +520,12 @@ export interface CFDeleteProfileResult {
 
 export interface CFUnexposeResult {
 	status: string;
+	message?: string;
 	profile?: string;
 	public_host?: string;
 	dns_deleted?: boolean;
 	dns_warning?: string;
+	tunnel_status?: TunnelStatus;
 }
 
 export interface CFHostCheckRecord {
@@ -560,10 +562,12 @@ export interface TunnelStatus {
 
 export interface CFExposeResult {
 	status: string;
+	message?: string;
 	profile: string;
 	public_host: string;
 	service_url: string;
 	dns_warning?: string;
+	tunnel_status?: TunnelStatus;
 }
 
 export interface CFLoginSession {

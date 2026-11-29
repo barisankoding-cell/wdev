@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -440,5 +442,136 @@ func TestPanelDomainCloudflareDetectionAndBind(t *testing.T) {
 	handler.ServeHTTP(recDetManual, reqDetManual)
 	if recDetManual.Code != http.StatusOK || !strings.Contains(recDetManual.Body.String(), `"public_host":"panel.example.com"`) {
 		t.Fatalf("expected detected_cf_exposure for direct port 3200 route, got %d: %s", recDetManual.Code, recDetManual.Body.String())
+	}
+}
+
+func TestCloudflareStatusNoCacheAndExposeIncludesTunnelStatusAndSudoCheck(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.New(filepath.Join(dir, "cf-http.db"))
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	defer db.Close()
+
+	var ingressRules []map[string]any
+	cfAPISrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/user/tokens/verify":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"tok-1","status":"active"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/zones":
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"z1","name":"example.com","status":"active","account":{"id":"acct-1","name":"Main"}}],"result_info":{"page":1,"per_page":50,"total_pages":1,"count":1,"total_count":1}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/accounts/acct-1/cfd_tunnel/22222222-2222-2222-2222-222222222222/configurations":
+			if len(ingressRules) == 0 {
+				ingressRules = []map[string]any{{"service": "http_status:404"}}
+			}
+			b, _ := json.Marshal(map[string]any{"success": true, "result": map[string]any{"config": map[string]any{"ingress": ingressRules}}})
+			_, _ = w.Write(b)
+		case r.Method == http.MethodPut && r.URL.Path == "/accounts/acct-1/cfd_tunnel/22222222-2222-2222-2222-222222222222/configurations":
+			var body struct {
+				Config struct {
+					Ingress []map[string]any `json:"ingress"`
+				} `json:"config"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			ingressRules = body.Config.Ingress
+			_, _ = w.Write([]byte(`{"success":true,"result":{"version":2}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/z1/dns_records":
+			_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/zones/z1/dns_records":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"dns-1"}}`))
+		default:
+			_, _ = w.Write([]byte(`{"success":true,"result":{}}`))
+		}
+	}))
+	defer cfAPISrv.Close()
+
+	cfg := &config.Config{WdevEtc: dir, HTTPHost: "127.0.0.1", HTTPPort: "3200"}
+	cfMgr := cloudflare.New(cfg, db)
+	cfMgr.SetAPIBaseURL(cfAPISrv.URL)
+	if err := os.MkdirAll(filepath.Join(dir, "cloudflare", "routes"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	tokenRaw := base64.StdEncoding.EncodeToString([]byte(`{"a":"acct-1","t":"22222222-2222-2222-2222-222222222222","s":"sec"}`))
+	autoFalse := false
+	if _, err := cfMgr.RegisterTokenProfile(cloudflare.TokenProfileOptions{
+		Name:      "main",
+		Token:     tokenRaw,
+		APIToken:  "api-tok-main",
+		AutoStart: &autoFalse,
+	}); err != nil {
+		t.Fatalf("RegisterTokenProfile: %v", err)
+	}
+
+	srv := &Server{
+		cfg:   cfg,
+		store: db,
+		cfMgr: cfMgr,
+		mux:   http.NewServeMux(),
+		sudoVerifyFn: func(pass string) error {
+			if pass == "correct-pass" {
+				return nil
+			}
+			return errors.New("bad password")
+		},
+	}
+	srv.routes()
+
+	// 1. /api/cloudflare/status must set Cache-Control: no-store
+	reqStatus := httptest.NewRequest(http.MethodGet, "/api/cloudflare/status", nil)
+	recStatus := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recStatus, reqStatus)
+	if recStatus.Code != http.StatusOK {
+		t.Fatalf("GET /api/cloudflare/status = %d: %s", recStatus.Code, recStatus.Body.String())
+	}
+	if cc := recStatus.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Fatalf("expected Cache-Control with no-store, got %q", cc)
+	}
+
+	// 2. Wrong sudo_pass must return 401 instead of silently proceeding
+	reqBadSudo := httptest.NewRequest(http.MethodPost, "/api/cloudflare/expose", strings.NewReader(`{"local_domain":"app.local","public_host":"app.example.com","profile":"main","service_url":"http://127.0.0.1:8080","sudo_pass":"wrong"}`))
+	recBadSudo := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recBadSudo, reqBadSudo)
+	if recBadSudo.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on invalid sudo_pass, got %d: %s", recBadSudo.Code, recBadSudo.Body.String())
+	}
+
+	// 3. Valid expose returns immediately with embedded tunnel_status containing app.local
+	reqExp := httptest.NewRequest(http.MethodPost, "/api/cloudflare/expose", strings.NewReader(`{"local_domain":"app.local","public_host":"app.example.com","profile":"main","service_url":"http://127.0.0.1:8080"}`))
+	recExp := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recExp, reqExp)
+	if recExp.Code != http.StatusOK {
+		t.Fatalf("POST /api/cloudflare/expose = %d: %s", recExp.Code, recExp.Body.String())
+	}
+	var expPayload struct {
+		Status       string                   `json:"status"`
+		TunnelStatus *cloudflare.TunnelStatus `json:"tunnel_status"`
+	}
+	if err := json.Unmarshal(recExp.Body.Bytes(), &expPayload); err != nil {
+		t.Fatalf("decode expose response: %v", err)
+	}
+	if expPayload.Status != "exposed" || expPayload.TunnelStatus == nil || len(expPayload.TunnelStatus.Exposures) != 1 {
+		t.Fatalf("expected expose response to embed tunnel_status with 1 exposure, got %+v", expPayload)
+	}
+	if expPayload.TunnelStatus.Exposures[0].LocalDomain != "app.local" {
+		t.Fatalf("unexpected embedded exposure: %+v", expPayload.TunnelStatus.Exposures[0])
+	}
+
+	// 4. Unexpose returns updated tunnel_status with empty exposures
+	reqUnexp := httptest.NewRequest(http.MethodPost, "/api/cloudflare/unexpose", strings.NewReader(`{"local_domain":"app.local","profile":"main"}`))
+	recUnexp := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recUnexp, reqUnexp)
+	if recUnexp.Code != http.StatusOK {
+		t.Fatalf("POST /api/cloudflare/unexpose = %d: %s", recUnexp.Code, recUnexp.Body.String())
+	}
+	var unexpPayload struct {
+		Status       string                   `json:"status"`
+		TunnelStatus *cloudflare.TunnelStatus `json:"tunnel_status"`
+	}
+	if err := json.Unmarshal(recUnexp.Body.Bytes(), &unexpPayload); err != nil {
+		t.Fatalf("decode unexpose response: %v", err)
+	}
+	if unexpPayload.Status != "unexposed" || unexpPayload.TunnelStatus == nil || len(unexpPayload.TunnelStatus.Exposures) != 0 {
+		t.Fatalf("expected unexpose response to embed tunnel_status with 0 exposures, got %+v", unexpPayload)
 	}
 }

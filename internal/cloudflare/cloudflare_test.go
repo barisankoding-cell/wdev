@@ -1135,3 +1135,117 @@ func TestAutoProfileNameFromCertAndBrowserLogin(t *testing.T) {
 		t.Fatalf("expected resolved profile owner-domainku-id-2, got session=%q result=%q", latest.Profile, latest.Result.Name)
 	}
 }
+
+func TestExposeDeferredRestartAndTunnelStatusSnapshot(t *testing.T) {
+	mgr, dir := newTestCFManager(t)
+	if err := os.MkdirAll(filepath.Dir(mgr.systemdTemplatePath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mgr.systemdTemplatePath, []byte("[Unit]\nDescription=cloudflared %i\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr.runCmdFn = func(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "create" {
+				for j := 0; j < len(args)-1; j++ {
+					if args[j] == "--cred-file" {
+						credJSON := `{"AccountTag":"acct-defer-1","TunnelSecret":"c2Vj","TunnelID":"33333333-3333-3333-3333-333333333333"}`
+						if err := os.WriteFile(args[j+1], []byte(credJSON), 0600); err != nil {
+							return nil, err
+						}
+						break
+					}
+				}
+				return []byte("Created tunnel"), nil
+			}
+		}
+		return []byte("OK"), nil
+	}
+
+	certPayload := base64.StdEncoding.EncodeToString([]byte(`{"accountID":"acct-defer-1","tunnelID":"33333333-3333-3333-3333-333333333333","apiToken":""}`))
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "ARGO TUNNEL TOKEN", Bytes: []byte(certPayload)}))
+	autoFalse := false
+	_, err := mgr.RegisterCertProfile(CertProfileOptions{
+		Name:       "prod",
+		CertPEM:    certPEM,
+		TunnelName: "tunnel-prod",
+		AutoStart:  &autoFalse,
+	})
+	if err != nil {
+		t.Fatalf("RegisterCertProfile: %v", err)
+	}
+
+	mgr.isServiceActiveFn = func(unit string) bool {
+		return unit == "cloudflared@prod.service"
+	}
+	var restarted []string
+	mgr.runPrivilegedFn = func(bin string, args ...string) (string, error) {
+		if bin == "systemctl" && len(args) >= 2 && args[0] == "restart" {
+			restarted = append(restarted, args[1])
+		}
+		return "OK", nil
+	}
+
+	res, err := mgr.ExposeWithOptions(ExposeOptions{
+		LocalDomain:         "app.local",
+		PublicHost:          "app.example.com",
+		Profile:             "prod",
+		ServiceURL:          "http://127.0.0.1:8080",
+		DeferServiceRestart: true,
+	})
+	if err != nil {
+		t.Fatalf("ExposeWithOptions deferred: %v", err)
+	}
+	if len(restarted) != 0 {
+		t.Fatalf("expected service restart to be deferred during HTTP expose, got %v", restarted)
+	}
+	if res.PendingRestartProfile != "prod" {
+		t.Fatalf("expected PendingRestartProfile=prod, got %q", res.PendingRestartProfile)
+	}
+	if res.TunnelStatus == nil || len(res.TunnelStatus.Exposures) != 1 || res.TunnelStatus.Exposures[0].LocalDomain != "app.local" {
+		t.Fatalf("expected TunnelStatus in ExposeResult to contain app.local immediately, got %+v", res.TunnelStatus)
+	}
+
+	mgr.ApplyDeferredRestart([]string{res.PendingRestartProfile}, res.PendingRestartLegacy)
+	if len(restarted) != 1 || restarted[0] != "cloudflared@prod.service" {
+		t.Fatalf("expected ApplyDeferredRestart to restart cloudflared@prod.service, got %v", restarted)
+	}
+
+	unres, err := mgr.UnexposeWithOptions("app.local", "prod", true)
+	if err != nil {
+		t.Fatalf("UnexposeWithOptions deferred: %v", err)
+	}
+	if len(restarted) != 1 {
+		t.Fatalf("expected unexpose restart to be deferred too, got %v", restarted)
+	}
+	if len(unres.PendingRestartProfiles) != 1 || unres.PendingRestartProfiles[0] != "prod" {
+		t.Fatalf("expected PendingRestartProfiles=[prod], got %v", unres.PendingRestartProfiles)
+	}
+	if unres.TunnelStatus == nil || len(unres.TunnelStatus.Exposures) != 0 {
+		t.Fatalf("expected TunnelStatus in UnexposeResult to have 0 exposures immediately, got %+v", unres.TunnelStatus)
+	}
+
+	mgr.ApplyDeferredRestart(unres.PendingRestartProfiles, unres.PendingRestartLegacy)
+	if len(restarted) != 2 || restarted[1] != "cloudflared@prod.service" {
+		t.Fatalf("expected second ApplyDeferredRestart to restart cloudflared@prod.service, got %v", restarted)
+	}
+
+	// Verify SaveCFRoute DB error is returned rather than silently dropped
+	closedDB, err := store.New(filepath.Join(dir, "closed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = closedDB.Close()
+	brokenMgr, _ := newTestCFManager(t)
+	brokenMgr.store = closedDB
+	_ = os.WriteFile(brokenMgr.legacyConfigPath, []byte("ingress:\n  - service: http_status:404\n"), 0644)
+	if _, err := brokenMgr.ExposeWithOptions(ExposeOptions{
+		LocalDomain: "broken.local",
+		PublicHost:  "broken.example.com",
+		Profile:     "default",
+		ServiceURL:  "http://127.0.0.1:8081",
+	}); err == nil {
+		t.Fatalf("expected ExposeWithOptions to surface store.SaveCFRoute failure instead of silently succeeding")
+	}
+}

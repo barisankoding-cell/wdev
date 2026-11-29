@@ -35,6 +35,7 @@
 	import CloudUploadIcon from '@lucide/svelte/icons/cloud-upload';
 	import ShieldCheckIcon from '@lucide/svelte/icons/shield-check';
 	import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
+	import TerminalIcon from '@lucide/svelte/icons/terminal';
 	import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
 	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
 	import NetworkIcon from '@lucide/svelte/icons/network';
@@ -687,6 +688,7 @@
 							{@const hasLetsEncrypt = site.ssl_enabled && site.ssl_provider === 'letsencrypt'}
 							{@const sslExpiry = formatSSLExpiry(site.ssl_expires_at, site.ssl_days_left)}
 							{@const managed = isManagedApp(site)}
+							{@const rootDir = site.framework !== 'proxy' ? (site.app?.working_dir || site.root_path || '').trim() : ''}
 							{@const primaryHref =
 								isEdge && site.exposed_to && site.domain === site.exposed_to
 									? `https://${site.exposed_to}`
@@ -747,17 +749,31 @@
 									{/if}
 								</Table.Cell>
 								<Table.Cell data-label={t('webstack.page.dataRoot')} class="sm:text-center">
-									{#if site.root_path && site.framework !== 'proxy'}
-										<Button
-											href={`/files?path=${encodeURIComponent(site.root_path)}`}
-											variant="outline"
-											size="icon-sm"
-											title={t('webstack.page.openInFilesTitle', { path: site.root_path })}
-											aria-label={t('webstack.page.openInFilesTitle', { path: site.root_path })}
-											class="text-primary hover:border-primary/40 hover:bg-primary/5"
-										>
-											<FolderOpenIcon class="size-3.5" />
-										</Button>
+									{#if rootDir}
+										<div class="inline-flex items-center justify-center gap-1.5">
+											<Button
+												href={`/files?path=${encodeURIComponent(rootDir)}`}
+												variant="outline"
+												size="icon-sm"
+												title={t('webstack.page.openInFilesTitle', { path: rootDir })}
+												aria-label={t('webstack.page.openInFilesTitle', { path: rootDir })}
+												class="text-primary hover:border-primary/40 hover:bg-primary/5"
+											>
+												<FolderOpenIcon class="size-3.5" />
+											</Button>
+											{#if !cp.isWinDev}
+												<Button
+													href={`/terminal?cwd=${encodeURIComponent(rootDir)}`}
+													variant="outline"
+													size="icon-sm"
+													title={t('webstack.page.openInTerminalTitle', { path: rootDir })}
+													aria-label={t('webstack.page.openInTerminalTitle', { path: rootDir })}
+													class="text-primary hover:border-primary/40 hover:bg-primary/5"
+												>
+													<TerminalIcon class="size-3.5" />
+												</Button>
+											{/if}
+										</div>
 									{:else}
 										<span class="text-xs text-muted-foreground/50 select-none">—</span>
 									{/if}
@@ -917,15 +933,25 @@
 													<PencilIcon />
 													<span>{t('webstack.page.menuEditVhost')}</span>
 												</DropdownMenu.Item>
-												{#if site.root_path && site.framework !== 'proxy'}
+												{#if rootDir}
 													<DropdownMenu.Item>
 														{#snippet child({ props })}
-															<a href={`/files?path=${encodeURIComponent(site.root_path)}`} {...props}>
+															<a href={`/files?path=${encodeURIComponent(rootDir)}`} {...props}>
 																<FolderOpenIcon />
 																<span>{t('webstack.page.menuOpenFiles')}</span>
 															</a>
 														{/snippet}
 													</DropdownMenu.Item>
+													{#if !cp.isWinDev}
+														<DropdownMenu.Item>
+															{#snippet child({ props })}
+																<a href={`/terminal?cwd=${encodeURIComponent(rootDir)}`} {...props}>
+																	<TerminalIcon />
+																	<span>{t('webstack.page.menuOpenTerminal')}</span>
+																</a>
+															{/snippet}
+														</DropdownMenu.Item>
+													{/if}
 												{/if}
 												{#if isVPS}
 													<DropdownMenu.Item disabled={busySite} onclick={() => triggerLetsEncrypt(site.domain)}>

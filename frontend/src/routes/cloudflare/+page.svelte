@@ -203,6 +203,7 @@
 		Boolean(deleteTargetProfile && deleteTargetProfile.has_api_token && deleteTargetProfile.route_count > 0)
 	);
 	const allExposures = $derived(cfStatus?.exposures || []);
+	const totalExposurePages = $derived(Math.max(1, Math.ceil(allExposures.length / PAGE_SIZE)));
 	const paginatedExposures = $derived(
 		allExposures.slice((exposurePage - 1) * PAGE_SIZE, exposurePage * PAGE_SIZE)
 	);
@@ -235,7 +236,9 @@
 	});
 
 	$effect(() => {
-		if (allExposures.length === 0) {
+		if (exposurePage > totalExposurePages) {
+			exposurePage = totalExposurePages;
+		} else if (exposurePage < 1) {
 			exposurePage = 1;
 		}
 	});
@@ -321,18 +324,43 @@
 		}, 300);
 	});
 
+	let statusLoadSeq = 0;
+
+	function applyTunnelStatusSnapshot(snapshot?: TunnelStatus) {
+		if (!snapshot) return;
+		statusLoadSeq++;
+		cfStatus = snapshot;
+	}
+
+	function focusExposurePage(targetLocal: string, targetPublicHost: string) {
+		const list = cfStatus?.exposures || [];
+		const cleanLocal = targetLocal.trim().toLowerCase();
+		const cleanHost = targetPublicHost.trim().toLowerCase();
+		const idx = list.findIndex(
+			(item) =>
+				item.local_domain.toLowerCase() === cleanLocal ||
+				item.public_host.toLowerCase() === cleanHost
+		);
+		if (idx >= 0) {
+			exposurePage = Math.floor(idx / PAGE_SIZE) + 1;
+		}
+	}
+
 	async function loadCloudflare() {
+		const seq = ++statusLoadSeq;
 		try {
 			const [st, sites] = await Promise.all([
 				api.getCFStatus(),
 				api.listSites().catch(() => [] as SiteRecord[])
 			]);
+			if (seq !== statusLoadSeq) return;
 			cfStatus = st;
 			localSites = sites ?? [];
 			if (localSites.length === 0) {
 				localDomainMode = 'custom';
 			}
 		} catch (err) {
+			if (seq !== statusLoadSeq) return;
 			toast.error(err instanceof Error ? err.message : t('cloudflare.toasts.statusLoadError'));
 		}
 	}
@@ -659,6 +687,26 @@
 		}
 	}
 
+	async function applyExposeOutcome(
+		res: { profile: string; public_host: string; service_url: string; dns_warning?: string; tunnel_status?: TunnelStatus },
+		targetLocal: string,
+		successTitle: string
+	) {
+		applyTunnelStatusSnapshot(res.tunnel_status);
+		focusExposurePage(targetLocal, res.public_host);
+		toast.success(successTitle, {
+			description: t('cloudflare.toasts.exposeSuccessDesc', {
+				profile: res.profile,
+				origin: res.service_url
+			})
+		});
+		if (res.dns_warning) {
+			toast.warning(t('cloudflare.toasts.cfDnsNote'), { description: res.dns_warning });
+		}
+		await loadCloudflare();
+		focusExposurePage(targetLocal, res.public_host);
+	}
+
 	async function submitExpose(e: SubmitEvent) {
 		e.preventDefault();
 		if (subdomainError) {
@@ -673,37 +721,38 @@
 			toast.warning(hostCheck.message || t('cloudflare.toasts.subdomainTaken'));
 			return;
 		}
+		const targetLocal = localDomain.trim();
+		const targetPublic = publicHost.trim();
+		const targetProfile = profile.trim();
+		const targetServiceUrl = serviceUrl.trim();
 		submitting = true;
 		try {
-			const res = await api.exposeCF(
-				localDomain.trim(),
-				publicHost.trim(),
-				profile.trim(),
-				serviceUrl.trim(),
-				undefined,
-				allowOverwrite
+			const res = await cp.runWithSudoRetry(t('cloudflare.toasts.exposeSudoPrompt'), (sudoPass) =>
+				api.exposeCF(
+					targetLocal,
+					targetPublic,
+					targetProfile,
+					targetServiceUrl,
+					undefined,
+					allowOverwrite,
+					sudoPass
+				)
 			);
-			toast.success(
-				t('cloudflare.toasts.exposeSuccess', { local: localDomain.trim(), public: res.public_host }),
-				{
-					description: t('cloudflare.toasts.exposeSuccessDesc', {
-						profile: res.profile,
-						origin: res.service_url
-					})
-				}
-			);
-			if (res.dns_warning) {
-				toast.warning(t('cloudflare.toasts.cfDnsNote'), { description: res.dns_warning });
-			}
+			if (!res) return;
 			localDomain = '';
 			localDomainMode = localSites.length > 0 ? 'select' : 'custom';
 			zoneSubdomain = '';
 			allowOverwrite = false;
 			hostCheck = null;
 			serviceUrl = '';
-			await loadCloudflare();
+			await applyExposeOutcome(
+				res,
+				targetLocal,
+				t('cloudflare.toasts.exposeSuccess', { local: targetLocal, public: res.public_host })
+			);
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : t('cloudflare.toasts.exposeError'));
+			void loadCloudflare();
 		} finally {
 			submitting = false;
 		}
@@ -719,7 +768,11 @@
 		if (!ok) return;
 		exposureDeleting = { ...exposureDeleting, [domain]: true };
 		try {
-			const res = await api.unexposeCF(domain, expProfile);
+			const res = await cp.runWithSudoRetry(t('cloudflare.toasts.unexposeSudoPrompt'), (sudoPass) =>
+				api.unexposeCF(domain, expProfile, sudoPass)
+			);
+			if (!res) return;
+			applyTunnelStatusSnapshot(res.tunnel_status);
 			toast.success(t('cloudflare.toasts.unexposeSuccess', { domain }), {
 				description: res.dns_deleted
 					? t('cloudflare.toasts.unexposeDnsCleaned', { host: res.public_host || '' })
@@ -731,6 +784,7 @@
 			await loadCloudflare();
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : t('cloudflare.toasts.unexposeError'));
+			void loadCloudflare();
 		} finally {
 			const next = { ...exposureDeleting };
 			delete next[domain];
@@ -772,30 +826,25 @@
 			toast.warning(t('cloudflare.toasts.editNeedsApiToken'));
 			return;
 		}
+		const targetPublic = editTargetExposure.public_host;
+		const targetProfile = editTargetExposure.profile;
+		const targetServiceUrl = editServiceUrl.trim();
 		savingExposureEdit = true;
 		try {
-			const res = await api.exposeCF(
-				nextLocal,
-				editTargetExposure.public_host,
-				editTargetExposure.profile,
-				editServiceUrl.trim(),
-				undefined,
-				true
+			const res = await cp.runWithSudoRetry(t('cloudflare.toasts.exposeSudoPrompt'), (sudoPass) =>
+				api.exposeCF(nextLocal, targetPublic, targetProfile, targetServiceUrl, undefined, true, sudoPass)
 			);
-			toast.success(t('cloudflare.toasts.editSuccess', { public: res.public_host, local: nextLocal }), {
-				description: t('cloudflare.toasts.exposeSuccessDesc', {
-					profile: res.profile,
-					origin: res.service_url
-				})
-			});
-			if (res.dns_warning) {
-				toast.warning(t('cloudflare.toasts.cfDnsNote'), { description: res.dns_warning });
-			}
+			if (!res) return;
 			editExposureModalOpen = false;
 			editTargetExposure = null;
-			await loadCloudflare();
+			await applyExposeOutcome(
+				res,
+				nextLocal,
+				t('cloudflare.toasts.editSuccess', { public: res.public_host, local: nextLocal })
+			);
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : t('cloudflare.toasts.editError'));
+			void loadCloudflare();
 		} finally {
 			savingExposureEdit = false;
 		}
