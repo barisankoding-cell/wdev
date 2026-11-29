@@ -7,45 +7,67 @@ export const setupId: WidenStrings<typeof setupEn> = {
 	subtitleVps: 'Preset dan daftar komponen disesuaikan untuk server Full VPS (Hosting, PowerDNS, & Mail Server).',
 	subtitleEdge: 'Preset dan daftar komponen disesuaikan untuk node Edge Gateway lewat NetBird Tunnel.',
 	subtitleLocal: 'Preset dan daftar komponen disesuaikan untuk mesin Lokal Standalone tanpa PowerDNS maupun Mail Server.',
+	subtitleWinDev: 'Preset dan komponen modular disesuaikan untuk lingkungan Windows Development.',
 	switchModeBtn: 'Ganti Mode',
 	checkingBtn: 'Memeriksa...',
 	checkInstalledBtn: 'Periksa Terpasang',
-	cardTitle: 'Preset Mode {mode} & Komponen Modular',
+	openTerminalBtn: 'Live Terminal',
+	cardTitle: 'Setup Mode {mode} & Komponen Modular',
 	cardDesc:
-		'Komponen yang sudah terpasang otomatis diberi tanda & centang default. Pilih preset sesuai kebutuhan mode atau atur checklist modular secara manual.',
+		'Pilih preset siap pakai untuk instalasi cepat, atau buka Komponen Modular untuk mencari, memfilter, dan menyesuaikan versi.',
 	scanningBadge: 'Memindai komponen...',
 	installedSummaryBadge: '{installed}/{total} terpasang',
+	tabs: {
+		ariaLabel: 'Bagian halaman setup',
+		presets: 'Preset Cepat',
+		modular: 'Komponen Modular',
+		history: 'Riwayat Runner'
+	},
 	presetHeading: 'Preset Siap Pakai ({mode})',
 	presetSubheading:
-		'Memasang komponen yang belum terpasang dalam preset, atau muat ke daftar modular di bawah untuk menyesuaikan komponen dan versi.',
+		'Memasang komponen yang belum terpasang dalam preset, atau muat ke Komponen Modular untuk menyesuaikan pilihan dan versi.',
 	presetCompleteBadge: 'Lengkap',
 	presetInstalledRatio: '{installed}/{total} terpasang',
-	presetActiveInModular: 'Aktif di Modular',
+	presetActiveInModular: 'Terpilih di Modular',
+	presetMoreChips: '+{count} lainnya',
+	presetLessChips: 'Ringkas',
 	installPresetAria: 'Pasang preset {title}',
 	reinstallPresetBtn: 'Pasang Ulang Preset',
 	installMissingPresetBtn: 'Pasang ({count} Belum Terpasang)',
 	installPresetBtn: 'Pasang Preset',
-	selectModularAria: 'Pilih komponen preset {title} di daftar modular',
-	selectInModularBtn: 'Pilih di Modular',
+	selectModularAria: 'Sesuaikan komponen preset {title} di daftar modular',
+	selectInModularBtn: 'Sesuaikan',
 	completingPresetLabel: 'Melengkapi Preset {title}',
 	presetTaskLabel: 'Preset {title}',
 	modularTitle: 'Daftar Komponen Modular',
-	modularEmptyHint: 'Centang komponen yang ingin dipasang, atau klik "Centang Terpasang" untuk menampilkan status aktif secara default.',
+	modularCountShown: 'Menampilkan {shown} dari {total} komponen',
+	modularSearchPlaceholder: 'Cari komponen (mis. php, docker, ssl)...',
+	modularSearchAria: 'Cari komponen modular',
+	modularClearSearch: 'Reset filter',
+	modularNoMatch: 'Tidak ada komponen yang cocok dengan pencarian atau filter saat ini.',
+	modularStatusAll: 'Semua',
+	modularStatusMissing: 'Belum Terpasang',
+	modularStatusInstalled: 'Terpasang',
+	modularEmptyHint: 'Centang komponen untuk instalasi sekaligus, atau pasang satu per satu.',
 	modularMatchedPreset: '{total} terpilih sesuai preset {title} ({installed} sudah terpasang, {missing} baru).',
 	modularSelectedSummary: '{total} terpilih ({installed} sudah terpasang, {missing} belum terpasang).',
 	modularTaskTitle: 'Instalasi Modular ({count} Komponen)',
 	filterModeBtn: 'Filter Mode {mode}',
-	allComponentsBtn: 'Semua Komponen (+{count})',
-	checkInstalledSelectionBtn: 'Centang Terpasang',
-	installNewBtn: 'Pasang {count} Komponen Baru',
+	allComponentsBtn: 'Semua Mode (+{count})',
+	selectMissingBtn: 'Pilih Belum Terpasang ({count})',
+	noMissingBtn: 'Semua Terpasang',
+	installNewBtn: 'Pasang {count} Baru',
 	reinstallAllBtn: 'Pasang Ulang Semua ({count})',
 	updateReinstallBtn: 'Perbarui / Pasang Ulang ({count})',
 	updateReinstallTask: 'Perbarui / Pasang Ulang ({count} Komponen)',
-	installSelectedBtn: 'Pasang Komponen Terpilih',
-	selectedCountLabel: 'Terpilih ({count}):',
+	installSelectedBtn: 'Pasang Terpilih',
+	selectedCountLabel: '{count} terpilih',
 	installedBadgeVer: 'Terpasang · {ver}',
+	installedVariantVer: 'Terpasang · {variant} ({ver})',
+	installedVariantOnly: 'Terpasang · {variant}',
 	versionAria: 'Versi {label}',
 	versionPrefix: 'Versi: {ver}',
+	variantPrefix: 'Mode: {ver}',
 	autoLatest: 'Otomatis / Terbaru',
 	dockerConfigAria: 'Konfigurasi Docker Daemon',
 	sccacheStatsAria: 'Lihat statistik cache compiler Sccache',
@@ -54,12 +76,18 @@ export const setupId: WidenStrings<typeof setupEn> = {
 	reinstallVerb: 'Pasang ulang',
 	installVerb: 'Pasang',
 	reinstallOnlyBtn: 'Pasang Ulang',
-	installOnlyBtn: 'Pasang Saja',
+	installOnlyBtn: 'Pasang',
 	fullSetupTitle: 'Instalasi Workstation Lengkap (Full Auto Setup - 14 Langkah)',
-	fullSetupBadge: 'Bundel Workstation Penuh',
+	fullSetupBadge: 'Bundel Workstation Lokal',
+	fullSetupProgressBadge: '{installed}/14 terpasang',
 	fullSetupDescVps:
-		'Bundel seluruh lingkungan pengembangan workstation (termasuk Android SDK, Flutter, Local SSL mkcert, & Zsh). Untuk server produksi VPS disarankan memakai Preset Mode VPS di atas.',
-	fullSetupDescDefault: 'Menyiapkan seluruh lingkungan pengembangan Linux secara idempoten dalam satu alur otomatis.',
+		'Bundel lingkungan workstation lengkap (Android SDK, Flutter, Local SSL mkcert, Zsh, PostgreSQL 16). Untuk server produksi VPS disarankan memakai Preset Mode VPS di atas.',
+	fullSetupDescEdge:
+		'Bundel lingkungan workstation lengkap (Android SDK, Flutter, Local SSL mkcert, Zsh, PostgreSQL 16). Untuk node Edge umumnya lebih cocok memakai Preset Mode Edge di atas.',
+	fullSetupDescDefault:
+		'Menyiapkan seluruh lingkungan pengembangan Linux secara idempoten (Node 22, Java 21, PostgreSQL 16, PHP 8.4, SDK mobile, web stack, Zsh).',
+	fullSetupToggleShow: 'Lihat 14 langkah',
+	fullSetupToggleHide: 'Tutup 14 langkah',
 	runFullSetupBtn: 'Jalankan Instalasi Lengkap',
 	historyTitle: 'Riwayat Eksekusi Runner',
 	historyDesc: 'Catatan tugas instalasi, switch runtime, dan perbaikan sistem terakhir.',
@@ -76,16 +104,16 @@ export const setupId: WidenStrings<typeof setupEn> = {
 	logDialogEmpty: '(Log kosong)',
 	fullSteps: {
 		s1: '1. Dependensi Dasar Sistem',
-		s2: '2. Node.js LTS (Multi-versi)',
+		s2: '2. Node.js LTS (v22)',
 		s3: '3. Rust + Mold + Sccache',
 		s4: '4. Golang Stabil Terbaru',
 		s5: '5. OpenJDK Java (JDK 21)',
 		s6: '6. Android SDK & CLI Tools',
 		s7: '7. Flutter SDK Stable',
-		s8: '8. PostgreSQL Multi-versi',
+		s8: '8. PostgreSQL Server (v16)',
 		s9: '9. Redis / Valkey Server',
 		s10: '10. Nginx Web Server',
-		s11: '11. PHP & FPM (Multi-versi)',
+		s11: '11. PHP & FPM (v8.4)',
 		s12: '12. Composer Package Manager',
 		s13: '13. Local SSL (mkcert CA)',
 		s14: '14. Oh My Zsh & Powerlevel10k'
@@ -97,7 +125,7 @@ export const setupId: WidenStrings<typeof setupEn> = {
 		},
 		webDb: {
 			title: 'Hosting Web & Database',
-			description: 'Stack server web, PHP, SSL, dan penyimpanan data.'
+			description: 'Stack server web, PHP, SSL, container, dan penyimpanan data.'
 		},
 		mobile: {
 			title: 'Mobile & SDKs',
@@ -105,7 +133,7 @@ export const setupId: WidenStrings<typeof setupEn> = {
 		},
 		networkWorkspace: {
 			title: 'Jaringan, Mail & Workspace',
-			description: 'Layanan tunnel, VPN mesh, DNS, mail server, dan shell.'
+			description: 'Layanan tunnel, VPN mesh, DNS, mail server, shell, dan Orca ADE.'
 		}
 	},
 	items: {
@@ -120,10 +148,6 @@ export const setupId: WidenStrings<typeof setupEn> = {
 		ssl: { label: 'Local SSL (mkcert)', description: 'Sertifikat HTTPS lokal tepercaya untuk domain dev (.test/.local).' },
 		postgres: { label: 'PostgreSQL Server', description: 'Database relasional siap produksi dan pengembangan.' },
 		redis: { label: 'Redis / Valkey Cache', description: 'Penyimpanan cache memori dan antrean kerja cepat.' },
-		'php-stack': {
-			label: 'Bundel PHP Web Stack',
-			description: 'Pasang Nginx, PHP-FPM, Composer, dan SSL lokal sekaligus.'
-		},
 		docker: {
 			label: 'Docker Engine & Compose v5',
 			description: 'Container runtime Docker & plugin Compose v5 dari repositori resmi Docker.'
@@ -141,8 +165,14 @@ export const setupId: WidenStrings<typeof setupEn> = {
 		mail: { label: 'Mail Server Stack', description: 'Stalwart Mail Server dengan webmail SnappyMail.' },
 		cloudflare: { label: 'Cloudflare Tunnel', description: 'Publikasi layanan lewat tunnel terenkripsi cloudflared.' },
 		zsh: { label: 'Oh My Zsh', description: 'Terminal Zsh interaktif dengan tema produktivitas.' },
-		'orca-desktop': { label: 'Orca Desktop GUI', description: 'Orca ADE dengan antarmuka desktop grafis lengkap.' },
-		'orca-headless': { label: 'Orca Headless Server', description: 'Mode daemon Orca ADE tanpa desktop untuk server remote.' }
+		orca: {
+			label: 'Orca ADE',
+			description: 'Autonomous Development Environment mode Desktop GUI atau Headless Server.'
+		}
+	},
+	variants: {
+		orcaDesktop: 'Desktop GUI',
+		orcaHeadless: 'Headless Server'
 	},
 	presets: {
 		'local-dev': {

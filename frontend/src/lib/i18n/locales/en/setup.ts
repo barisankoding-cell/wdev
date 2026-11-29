@@ -4,46 +4,68 @@ export const setupEn = {
 	subtitleVps: 'Presets and components tailored for Full VPS servers (Hosting, PowerDNS, & Mail Server).',
 	subtitleEdge: 'Presets and components tailored for Edge Gateway nodes via NetBird Tunnel.',
 	subtitleLocal: 'Presets and components tailored for Local Standalone machines without PowerDNS or Mail Server.',
+	subtitleWinDev: 'Presets and modular components tailored for Windows Development environments.',
 	switchModeBtn: 'Switch Mode',
 	checkingBtn: 'Checking...',
 	checkInstalledBtn: 'Check Installed',
-	cardTitle: '{mode} Mode Presets & Modular Components',
+	openTerminalBtn: 'Live Terminal',
+	cardTitle: '{mode} Mode Setup & Modular Components',
 	cardDesc:
-		'Already-installed components are automatically marked and checked by default. Choose a mode preset or customize the modular checklist manually.',
+		'Choose a mode preset for one-click provisioning, or switch to Modular Components to search, filter, and customize versions.',
 	scanningBadge: 'Scanning components...',
 	installedSummaryBadge: '{installed}/{total} installed',
+	tabs: {
+		ariaLabel: 'Setup sections',
+		presets: 'Quick Presets',
+		modular: 'Modular Components',
+		history: 'Runner History'
+	},
 	presetHeading: 'Ready-to-Use Presets ({mode})',
 	presetSubheading:
-		'Installs missing components in a preset, or loads them into the modular list below to customize components and versions.',
+		'Installs missing components in a preset, or loads its checklist into Modular Components to customize versions.',
 	presetCompleteBadge: 'Complete',
 	presetInstalledRatio: '{installed}/{total} installed',
-	presetActiveInModular: 'Active in Modular',
+	presetActiveInModular: 'Selected in Modular',
+	presetMoreChips: '+{count} more',
+	presetLessChips: 'Show less',
 	installPresetAria: 'Install preset {title}',
 	reinstallPresetBtn: 'Reinstall Preset',
 	installMissingPresetBtn: 'Install ({count} Missing)',
 	installPresetBtn: 'Install Preset',
-	selectModularAria: 'Select {title} preset components in modular list',
-	selectInModularBtn: 'Select in Modular',
+	selectModularAria: 'Customize {title} preset in modular list',
+	selectInModularBtn: 'Customize',
 	completingPresetLabel: 'Completing Preset {title}',
 	presetTaskLabel: 'Preset {title}',
 	modularTitle: 'Modular Components List',
-	modularEmptyHint: 'Check components to install, or click "Check Installed" to select active components.',
+	modularCountShown: 'Showing {shown} of {total} components',
+	modularSearchPlaceholder: 'Search components (e.g. php, docker, ssl)...',
+	modularSearchAria: 'Search modular components',
+	modularClearSearch: 'Reset filters',
+	modularNoMatch: 'No components match the current search or filter.',
+	modularStatusAll: 'All',
+	modularStatusMissing: 'Not Installed',
+	modularStatusInstalled: 'Installed',
+	modularEmptyHint: 'Check components to install in batch, or install any component individually.',
 	modularMatchedPreset: '{total} selected matching preset {title} ({installed} installed, {missing} new).',
 	modularSelectedSummary: '{total} selected ({installed} installed, {missing} not installed).',
 	modularTaskTitle: 'Modular Installation ({count} Components)',
 	filterModeBtn: 'Filter {mode} Mode',
-	allComponentsBtn: 'All Components (+{count})',
-	checkInstalledSelectionBtn: 'Check Installed',
-	installNewBtn: 'Install {count} New Components',
+	allComponentsBtn: 'All Modes (+{count})',
+	selectMissingBtn: 'Select Missing ({count})',
+	noMissingBtn: 'All Installed',
+	installNewBtn: 'Install {count} New',
 	reinstallAllBtn: 'Reinstall All ({count})',
 	updateReinstallBtn: 'Update / Reinstall ({count})',
 	updateReinstallTask: 'Update / Reinstall ({count} Components)',
-	installSelectedBtn: 'Install Selected Components',
-	selectedCountLabel: 'Selected ({count}):',
+	installSelectedBtn: 'Install Selected',
+	selectedCountLabel: '{count} selected',
 	installedBadgeVer: 'Installed · {ver}',
+	installedVariantVer: 'Installed · {variant} ({ver})',
+	installedVariantOnly: 'Installed · {variant}',
 	versionAria: '{label} version',
 	versionPrefix: 'Version: {ver}',
-	autoLatest: 'Automatic / Latest',
+	variantPrefix: 'Mode: {ver}',
+	autoLatest: 'Latest / Auto',
 	dockerConfigAria: 'Configure Docker Daemon',
 	sccacheStatsAria: 'View Sccache compiler cache statistics',
 	sccacheStatsBtn: 'Stats',
@@ -51,13 +73,19 @@ export const setupEn = {
 	reinstallVerb: 'Reinstall',
 	installVerb: 'Install',
 	reinstallOnlyBtn: 'Reinstall',
-	installOnlyBtn: 'Install Only',
+	installOnlyBtn: 'Install',
 	fullSetupTitle: 'Complete Workstation Setup (Full Auto Setup - 14 Steps)',
-	fullSetupBadge: 'Full Workstation Bundle',
+	fullSetupBadge: 'Local Workstation Bundle',
+	fullSetupProgressBadge: '{installed}/14 installed',
 	fullSetupDescVps:
-		'Bundles the entire workstation dev environment (including Android SDK, Flutter, Local SSL mkcert, & Zsh). For production VPS servers, using VPS Mode Presets above is recommended.',
-	fullSetupDescDefault: 'Sets up the complete Linux development environment idempotently in one automated flow.',
-	runFullSetupBtn: 'Run Complete Installation',
+		'Bundles the full local workstation dev stack (Android SDK, Flutter, Local SSL mkcert, Zsh, PostgreSQL 16). For production VPS servers, VPS Mode Presets above are recommended.',
+	fullSetupDescEdge:
+		'Bundles the full local workstation dev stack (Android SDK, Flutter, Local SSL mkcert, Zsh, PostgreSQL 16). For Edge nodes, Edge Mode Presets above are usually more suitable.',
+	fullSetupDescDefault:
+		'Sets up the complete Linux workstation development stack idempotently (Node 22, Java 21, PostgreSQL 16, PHP 8.4, mobile SDKs, web stack, Zsh).',
+	fullSetupToggleShow: 'View 14 steps',
+	fullSetupToggleHide: 'Hide 14 steps',
+	runFullSetupBtn: 'Run Full Setup',
 	historyTitle: 'Runner Execution History',
 	historyDesc: 'Recent installation, runtime switch, and system repair task records.',
 	historyTableAria: 'Control Plane Task History Table',
@@ -73,16 +101,16 @@ export const setupEn = {
 	logDialogEmpty: '(Empty log)',
 	fullSteps: {
 		s1: '1. Base System Dependencies',
-		s2: '2. Node.js LTS (Multi-version)',
+		s2: '2. Node.js LTS (v22)',
 		s3: '3. Rust + Mold + Sccache',
 		s4: '4. Latest Stable Golang',
 		s5: '5. OpenJDK Java (JDK 21)',
 		s6: '6. Android SDK & CLI Tools',
 		s7: '7. Flutter SDK Stable',
-		s8: '8. Multi-version PostgreSQL',
+		s8: '8. PostgreSQL Server (v16)',
 		s9: '9. Redis / Valkey Server',
 		s10: '10. Nginx Web Server',
-		s11: '11. PHP & FPM (Multi-version)',
+		s11: '11. PHP & FPM (v8.4)',
 		s12: '12. Composer Package Manager',
 		s13: '13. Local SSL (mkcert CA)',
 		s14: '14. Oh My Zsh & Powerlevel10k'
@@ -94,7 +122,7 @@ export const setupEn = {
 		},
 		webDb: {
 			title: 'Web Hosting & Databases',
-			description: 'Web server stack, PHP, SSL, and data stores.'
+			description: 'Web server stack, PHP, SSL, containers, and data stores.'
 		},
 		mobile: {
 			title: 'Mobile & SDKs',
@@ -102,7 +130,7 @@ export const setupEn = {
 		},
 		networkWorkspace: {
 			title: 'Network, Mail & Workspace',
-			description: 'Tunnel services, mesh VPN, DNS, mail server, and shell.'
+			description: 'Tunnel services, mesh VPN, DNS, mail server, shell, and Orca ADE.'
 		}
 	},
 	items: {
@@ -117,10 +145,6 @@ export const setupEn = {
 		ssl: { label: 'Local SSL (mkcert)', description: 'Trusted local HTTPS certificates for dev domains (.test/.local).' },
 		postgres: { label: 'PostgreSQL Server', description: 'Production- and development-ready relational database.' },
 		redis: { label: 'Redis / Valkey Cache', description: 'Fast in-memory cache and job queue store.' },
-		'php-stack': {
-			label: 'PHP Web Stack Bundle',
-			description: 'Install Nginx, PHP-FPM, Composer, and local SSL at once.'
-		},
 		docker: {
 			label: 'Docker Engine & Compose v5',
 			description: 'Docker container runtime & Compose v5 plugin from official Docker repository.'
@@ -138,8 +162,14 @@ export const setupEn = {
 		mail: { label: 'Mail Server Stack', description: 'Stalwart Mail Server with SnappyMail webmail.' },
 		cloudflare: { label: 'Cloudflare Tunnel', description: 'Expose services via encrypted cloudflared tunnels.' },
 		zsh: { label: 'Oh My Zsh', description: 'Interactive Zsh terminal with productivity themes.' },
-		'orca-desktop': { label: 'Orca Desktop GUI', description: 'Orca ADE with full graphical desktop interface.' },
-		'orca-headless': { label: 'Orca Headless Server', description: 'Desktop-less Orca ADE daemon mode for remote servers.' }
+		orca: {
+			label: 'Orca ADE',
+			description: 'Autonomous Development Environment in Desktop GUI or Headless server mode.'
+		}
+	},
+	variants: {
+		orcaDesktop: 'Desktop GUI',
+		orcaHeadless: 'Headless Server'
 	},
 	presets: {
 		'local-dev': {
