@@ -53,6 +53,9 @@ interface PersistedTerminalState {
 
 class ControlPlaneStore {
 	systemStatus = $state<SystemStats | null>(null);
+	isWinDev = $derived(
+		this.systemStatus?.edition === 'win-dev' || this.systemStatus?.os_platform === 'windows'
+	);
 	statusLoading = $state(false);
 	statusError = $state<string | null>(null);
 
@@ -619,6 +622,7 @@ class ControlPlaneStore {
 		if (this.isPrivilegedPending) return;
 		this.isPrivilegedPending = true;
 		const labels: Record<string, string> = {
+			go: 'Go',
 			node: 'Node.js',
 			php: 'PHP',
 			pg: 'PostgreSQL',

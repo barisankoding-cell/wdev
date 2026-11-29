@@ -408,11 +408,28 @@ func needsRootPermFix(dir string) bool {
 	return (perm&0o022) != 0 || (perm&0o005) != 0o005
 }
 
+func normalizeNodeInstallVersion(ver string) string {
+	clean := strings.TrimPrefix(strings.TrimSpace(ver), "v")
+	if clean == "" {
+		return "22"
+	}
+	return clean
+}
+
+func normalizeJavaInstallMajor(ver string) string {
+	clean := strings.TrimPrefix(strings.TrimSpace(ver), "v")
+	if idx := strings.IndexAny(clean, ".+-"); idx > 0 {
+		clean = clean[:idx]
+	}
+	if clean == "" {
+		return "21"
+	}
+	return clean
+}
+
 // 2. Node.js (Multi-version)
 func (inst *Installer) InstallNode(ctx context.Context, cb LogCallback, ver string) error {
-	if ver == "" {
-		ver = "22"
-	}
+	ver = normalizeNodeInstallVersion(ver)
 	cb(fmt.Sprintf("--- [2] Memasang Node.js v%s ---", ver))
 	inst.GuardToolchainColumns(ctx, cb, "node", "npm", "npx", "corepack")
 
@@ -657,9 +674,7 @@ func (inst *Installer) InstallGolang(ctx context.Context, cb LogCallback) error 
 
 // 5. OpenJDK Java (Official Eclipse Adoptium Temurin)
 func (inst *Installer) InstallJava(ctx context.Context, cb LogCallback, ver string) error {
-	if ver == "" {
-		ver = "21"
-	}
+	ver = normalizeJavaInstallMajor(ver)
 	cb(fmt.Sprintf("--- [5] Memasang OpenJDK Java %s (Eclipse Adoptium Temurin) ---", ver))
 
 	dlURL, jdkVer, err := fetchAdoptiumLatest(ctx, ver)

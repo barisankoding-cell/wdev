@@ -40,24 +40,34 @@ jobs:
           cache: true
 
       - name: Test
-        run: go test ./...
+        run: |
+          go test ./...
+          GOOS=windows go vet ./cmd/wdev-win ./internal/windev/...
 
       - name: Build release binaries
         run: |
           set -eu
           tag="${GITHUB_REF_NAME#v}"
           mkdir -p dist
-          build() {
+          build_linux() {
             arch="$1"; name="$2"; goarm="${3:-}"
             GOOS=linux GOARCH="$arch" GOARM="$goarm" CGO_ENABLED=0 \
               go build -trimpath -ldflags "-s -w -X wdev/internal/version.Version=${tag}" \
               -o "dist/wdev-linux-${name}" ./cmd/wdev
           }
-          build amd64 amd64
-          build arm64 arm64
-          build arm armv7 7
+          build_windows() {
+            arch="$1"
+            GOOS=windows GOARCH="$arch" CGO_ENABLED=0 \
+              go build -trimpath -ldflags "-s -w -H=windowsgui -X wdev/internal/version.Version=${tag}" \
+              -o "dist/wdev-windows-${arch}.exe" ./cmd/wdev-win
+          }
+          build_linux amd64 amd64
+          build_linux arm64 arm64
+          build_linux arm armv7 7
+          build_windows amd64
+          build_windows arm64
           cd dist
-          for f in wdev-linux-*; do
+          for f in wdev-linux-* wdev-windows-*.exe; do
             [ -f "$f.sha256" ] && continue
             sha256sum "$f" > "$f.sha256"
           done

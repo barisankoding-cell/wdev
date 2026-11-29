@@ -42,6 +42,9 @@
 		savingRole = false,
 		deletingRole = '',
 		formError = '',
+		formId = '',
+		showActions = true,
+		restart = $bindable(true),
 		onVersionChange,
 		onSave,
 		onCancel,
@@ -61,6 +64,9 @@
 		savingRole?: boolean;
 		deletingRole?: string;
 		formError: string;
+		formId?: string;
+		showActions?: boolean;
+		restart?: boolean;
 		onVersionChange: (version: string) => void;
 		onSave: (payload: Record<string, unknown>) => void;
 		onCancel: () => void;
@@ -83,7 +89,6 @@
 	let maintenanceWorkMem = $state('64MB');
 	let timezone = $state('UTC');
 	let slowLogStr = $state('-1');
-	let restart = $state(true);
 	let localError = $state('');
 
 	let newDBName = $state('');
@@ -334,7 +339,7 @@
 </script>
 
 {#if mode === 'settings'}
-	<form onsubmit={handleSubmit} class="flex flex-col gap-5">
+	<form id={formId || undefined} onsubmit={handleSubmit} class="flex flex-col gap-5">
 		{#if localError || formError}
 			<Alert.Root variant="destructive">
 				<AlertCircleIcon />
@@ -577,27 +582,29 @@
 			</Field.FieldGroup>
 		</Field.FieldSet>
 
-		<Separator />
+		{#if showActions}
+			<Separator />
 
-		<div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-			<Field.Field orientation="horizontal" class="w-auto">
-				<Checkbox id="pg-cfg-restart" bind:checked={restart} />
-				<Field.FieldLabel for="pg-cfg-restart" class="font-normal">
-					{t('modals.serviceConfig.common.restartAfterSave')}
-				</Field.FieldLabel>
-			</Field.Field>
-			<div class="flex w-full flex-col-reverse gap-2 sm:w-auto sm:flex-row sm:items-center">
-				<Button type="button" variant="outline" onclick={onCancel}>{t('common.actions.cancel')}</Button>
-				<Button type="submit" disabled={saving}>
-					{#if saving}
-						<Spinner data-icon="inline-start" />
-						{t('common.actions.saving')}
-					{:else}
-						{t('modals.serviceConfig.common.saveConfigBtn')}
-					{/if}
-				</Button>
+			<div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+				<Field.Field orientation="horizontal" class="w-auto">
+					<Checkbox id="pg-cfg-restart" bind:checked={restart} />
+					<Field.FieldLabel for="pg-cfg-restart" class="font-normal">
+						{t('modals.serviceConfig.common.restartAfterSave')}
+					</Field.FieldLabel>
+				</Field.Field>
+				<div class="flex w-full flex-col-reverse gap-2 sm:w-auto sm:flex-row sm:items-center">
+					<Button type="button" variant="outline" onclick={onCancel}>{t('common.actions.cancel')}</Button>
+					<Button type="submit" disabled={saving}>
+						{#if saving}
+							<Spinner data-icon="inline-start" />
+							{t('common.actions.saving')}
+						{:else}
+							{t('modals.serviceConfig.common.saveConfigBtn')}
+						{/if}
+					</Button>
+				</div>
 			</div>
-		</div>
+		{/if}
 	</form>
 {:else}
 	<div class="flex flex-col gap-5">

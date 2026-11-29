@@ -344,13 +344,39 @@
 	let logDialogOpen = $state(false);
 	let selectedTask = $state<TaskRecord | null>(null);
 
+	const winDevSupported = new Set([
+		'node',
+		'go',
+		'rust',
+		'java',
+		'nginx',
+		'php',
+		'composer',
+		'ssl',
+		'postgres',
+		'redis',
+		'php-stack',
+		'android',
+		'flutter',
+		'cloudflare'
+	]);
+
 	const activeMode = $derived<ServerMode>(modeStore.mode);
-	const installPresets = $derived<InstallPreset[]>(presetsByMode[activeMode] ?? presetsByMode.local);
+	const installPresets = $derived<InstallPreset[]>(
+		(presetsByMode[activeMode] ?? presetsByMode.local).map((p) =>
+			cp.isWinDev
+				? { ...p, components: p.components.filter((c) => winDevSupported.has(c)) }
+				: p
+		)
+	);
 
 	const hiddenCount = $derived.by(() => {
 		let count = 0;
 		for (const cat of modularCategories) {
 			for (const item of cat.items) {
+				if (cp.isWinDev && !winDevSupported.has(item.component)) {
+					continue;
+				}
 				if (item.modes && !item.modes.includes(activeMode)) {
 					count++;
 				}
@@ -364,7 +390,9 @@
 			.map((cat) => ({
 				...cat,
 				items: cat.items.filter(
-					(item) => showAllComponents || !item.modes || item.modes.includes(activeMode)
+					(item) =>
+						(!cp.isWinDev || winDevSupported.has(item.component)) &&
+						(showAllComponents || !item.modes || item.modes.includes(activeMode))
 				)
 			}))
 			.filter((cat) => cat.items.length > 0)

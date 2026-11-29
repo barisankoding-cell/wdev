@@ -1,0 +1,794 @@
+//go:build windows
+
+package windev
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+	"unsafe"
+	"wdev/internal/config"
+	"wdev/internal/runner"
+	"wdev/internal/site"
+	"wdev/internal/store"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+)
+
+func toLongPath(p string) string {
+	p16, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return p
+	}
+	buf := make([]uint16, 1024)
+	n, err := windows.GetLongPathName(p16, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || int(n) >= len(buf) {
+		return p
+	}
+	return windows.UTF16ToString(buf[:n])
+}
+
+func newTestEngine(t *testing.T) *Engine {
+	t.Helper()
+	tmp := toLongPath(t.TempDir())
+	t.Setenv("WDEV_WIN_ROOT", tmp)
+	t.Setenv("WDEV_ETC", filepath.Join(tmp, "etc"))
+	t.Setenv("WDEV_DB", filepath.Join(tmp, "etc", "wdev.db"))
+	t.Setenv("WDEV_WWW_ROOT", filepath.Join(tmp, "www"))
+
+	cfg := config.Load()
+	st, err := store.New(cfg.DBPath)
+	if err != nil {
+		t.Fatalf("store.New failed: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	run := runner.New(st)
+	eng := NewEngine(cfg, st, run)
+	t.Cleanup(func() { eng.Close() })
+	return eng
+}
+
+func TestJunctionCreateAndSwitch(t *testing.T) {
+	tmp := t.TempDir()
+	v1 := filepath.Join(tmp, "php", "8.3")
+	v2 := filepath.Join(tmp, "php", "8.4")
+	link := filepath.Join(tmp, "php", "current")
+	if err := os.MkdirAll(v1, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(v2, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CreateJunction(link, v1); err != nil {
+		t.Fatalf("CreateJunction v1 failed: %v", err)
+	}
+	if got := filepath.Base(ReadJunctionTarget(link)); got != "8.3" {
+		t.Fatalf("expected junction target 8.3, got %q", got)
+	}
+
+	if err := CreateJunction(link, v2); err != nil {
+		t.Fatalf("CreateJunction v2 failed: %v", err)
+	}
+	if got := filepath.Base(ReadJunctionTarget(link)); got != "8.4" {
+		t.Fatalf("expected junction target 8.4, got %q", got)
+	}
+}
+
+func TestGenerateLocalSSLPureGoFallback(t *testing.T) {
+	eng := newTestEngine(t)
+	if err := eng.GenerateLocalSSL("myapp.localhost", "api.myapp.localhost"); err != nil {
+		t.Fatalf("GenerateLocalSSL failed: %v", err)
+	}
+	certPath := filepath.Join(eng.paths.CertsDir, "myapp.localhost.pem")
+	keyPath := filepath.Join(eng.paths.CertsDir, "myapp.localhost-key.pem")
+	data, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatalf("missing cert file: %v", err)
+	}
+	if !fileExists(keyPath) {
+		t.Fatalf("missing key file")
+	}
+	exp, err := site.ParseCertificateExpiry(data)
+	if err != nil {
+		t.Fatalf("ParseCertificateExpiry failed: %v", err)
+	}
+	if exp.IsZero() {
+		t.Fatalf("expected valid expiry timestamp")
+	}
+}
+
+func TestCreateAndDeleteLocalVHost(t *testing.T) {
+	eng := newTestEngine(t)
+	err := eng.CreateSite(CreateSiteOptions{
+		Domain:     "demo.localhost",
+		Framework:  "laravel",
+		PHPVersion: "8.4",
+		SSLEnabled: true,
+		SkipHosts:  true,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite failed: %v", err)
+	}
+
+	confPath := filepath.Join(eng.paths.NginxSitesEnable, "demo.localhost.conf")
+	raw, err := os.ReadFile(confPath)
+	if err != nil {
+		t.Fatalf("expected vhost conf at %s: %v", confPath, err)
+	}
+	confStr := string(raw)
+	if !strings.Contains(confStr, "fastcgi_pass 127.0.0.1:9084;") {
+		t.Fatalf("expected TCP fastcgi_pass for PHP 8.4, got:\n%s", confStr)
+	}
+	if strings.Contains(confStr, `C:\`) || strings.Contains(confStr, `\certs\`) {
+		t.Fatalf("expected forward-slash paths in Nginx config, got:\n%s", confStr)
+	}
+
+	sites, err := eng.ListSites()
+	if err != nil || len(sites) != 1 || sites[0].Domain != "demo.localhost" || !sites[0].SSLEnabled {
+		t.Fatalf("unexpected ListSites result: %+v, err=%v", sites, err)
+	}
+
+	if err := eng.DeleteSite("demo.localhost"); err != nil {
+		t.Fatalf("DeleteSite failed: %v", err)
+	}
+	if fileExists(confPath) {
+		t.Fatalf("expected vhost conf deleted")
+	}
+}
+
+func TestServerEndpointsSmoke(t *testing.T) {
+	eng := newTestEngine(t)
+	srv := NewServer(eng)
+
+	endpoints := []string{
+		"/api/status",
+		"/api/auth/me",
+		"/api/mode",
+		"/api/sites",
+		"/api/switchers",
+		"/api/setup/components",
+		"/api/cloudflare/status",
+		"/api/env",
+	}
+	for _, ep := range endpoints {
+		req := httptest.NewRequest(http.MethodGet, ep, nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d: %s", ep, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Verify /api/status advertises edition=win-dev
+	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	var st SystemStats
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal /api/status: %v", err)
+	}
+	if st.Edition != "win-dev" || st.OSPlatform != "windows" {
+		t.Fatalf("unexpected platform identity: %+v", st)
+	}
+}
+
+func TestLoadTrayIcon(t *testing.T) {
+	h := loadTrayIcon()
+	if h == 0 {
+		t.Fatalf("expected non-zero HICON from embedded favicon or fallback")
+	}
+	_, _, _ = procDestroyIcon.Call(uintptr(h))
+}
+
+func TestTrayRunAndClose(t *testing.T) {
+	shellClass, _ := syscall.UTF16PtrFromString("Shell_TrayWnd")
+	trayWnd, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(shellClass)), 0)
+	if trayWnd == 0 {
+		t.Skip("Shell_TrayWnd tidak tersedia di desktop terisolasi/headless saat ini")
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- RunTray("wdev-win test tray", func() {}, func() {})
+	}()
+	deadline := make(chan struct{})
+	go func() {
+		defer close(deadline)
+		for i := 0; i < 100; i++ {
+			activeTrayMu.Lock()
+			ready := activeTray != nil && activeTray.ready && activeTray.hwnd != 0
+			activeTrayMu.Unlock()
+			if ready {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		CloseActiveTray()
+	}()
+	<-deadline
+	if err := <-errCh; err != nil {
+		t.Fatalf("RunTray failed: %v", err)
+	}
+}
+
+func TestSingleInstanceMutex(t *testing.T) {
+	name := fmt.Sprintf(`Local\WdevWinTestSingleInstance_%d`, os.Getpid())
+	h1, primary1, err1 := acquireNamedMutex(name)
+	if err1 != nil || !primary1 || h1 == 0 {
+		t.Fatalf("expected primary mutex acquisition, got h=%v primary=%v err=%v", h1, primary1, err1)
+	}
+	defer ReleaseSingleInstanceMutex(h1)
+
+	h2, primary2, err2 := acquireNamedMutex(name)
+	if err2 != nil || primary2 || h2 != 0 {
+		t.Fatalf("expected secondary mutex to report primary=false, got h=%v primary=%v err=%v", h2, primary2, err2)
+	}
+}
+
+func TestGetSwitchersDefaultsAndMultiVersionSwitching(t *testing.T) {
+	eng := newTestEngine(t)
+
+	sw := eng.GetSwitchers()
+	for _, key := range []string{"go", "node", "php", "pg", "java"} {
+		info, ok := sw[key]
+		if !ok {
+			t.Fatalf("missing switcher key %q in GetSwitchers()", key)
+		}
+		if info.ActiveVersion != "None" {
+			t.Fatalf("expected %s ActiveVersion=None when empty, got %q", key, info.ActiveVersion)
+		}
+		if len(info.AvailableVersions) == 0 {
+			t.Fatalf("expected %s AvailableVersions to be pre-populated, got empty", key)
+		}
+	}
+
+	// Simulate two local Go versions and verify junction switching + prefix matching
+	go123 := filepath.Join(eng.paths.ToolsDir, "go", "1.23.6", "bin")
+	go124 := filepath.Join(eng.paths.ToolsDir, "go", "1.24.2", "bin")
+	for _, dir := range []string{go123, go124} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "go.exe"), []byte("stub"), 0644); err != nil {
+			t.Fatalf("write go.exe: %v", err)
+		}
+	}
+
+	if err := eng.switchJunctionTool(func(string) {}, "go", "1.23"); err != nil {
+		t.Fatalf("switchJunctionTool go 1.23 failed: %v", err)
+	}
+	if got := eng.ActiveGoVersion(); got != "1.23.6" {
+		t.Fatalf("expected ActiveGoVersion=1.23.6, got %q", got)
+	}
+	if found := eng.paths.FindTool("go"); !strings.Contains(strings.ToLower(found), filepath.Join("go", "current", "bin", "go.exe")) {
+		t.Fatalf("expected FindTool(go) via go/current/bin, got %q", found)
+	}
+
+	swAfter := eng.GetSwitchers()
+	if swAfter["go"].ActiveVersion != "1.23.6" || swAfter["go"].ActiveMajor != "1.23" {
+		t.Fatalf("unexpected go switcher state after switch: %+v", swAfter["go"])
+	}
+}
+
+func TestStoreConcurrentTaskAndSiteAccessNoIOError(t *testing.T) {
+	eng := newTestEngine(t)
+	errCh := make(chan error, 32)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 15; i++ {
+			id, err := eng.store.CreateTask("switch test")
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if err := eng.store.FinishTask(id, "success", "ok"); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+	for i := 0; i < 15; i++ {
+		if _, err := eng.store.ListRecentTasks(10); err != nil {
+			t.Fatalf("ListRecentTasks failed: %v", err)
+		}
+		if _, err := eng.store.ListSites(); err != nil {
+			t.Fatalf("ListSites failed: %v", err)
+		}
+	}
+	<-done
+	select {
+	case err := <-errCh:
+		t.Fatalf("concurrent Store write failed: %v", err)
+	default:
+	}
+}
+
+func TestResolveLatestForInstalledBranch(t *testing.T) {
+	latest := map[string]string{
+		"node":    "26.13.1",
+		"node:24": "24.22.3",
+		"node:22": "22.23.5",
+		"go":      "1.27.4",
+		"go:1.24": "1.24.13",
+		"go:1.23": "1.23.12",
+		"php":     "8.4.28",
+		"php:8.3": "8.3.37",
+	}
+
+	// Node v24.22.3 installed -> check against v24 branch (no bogus upgrade to 26.13.1)
+	nodeLat := resolveLatestForInstalled(latest, "node", "v24.22.3", false)
+	if nodeLat != "24.22.3" || hasNewerVersion("v24.22.3", nodeLat) {
+		t.Fatalf("unexpected v24 node update check: latest=%q hasUpdate=%v", nodeLat, hasNewerVersion("v24.22.3", nodeLat))
+	}
+	// Older v24.20.0 -> updates within v24 to 24.22.3
+	if !hasNewerVersion("v24.20.0", resolveLatestForInstalled(latest, "node", "v24.20.0", false)) {
+		t.Fatalf("expected v24.20.0 to update to 24.22.3")
+	}
+	// Not installed -> global LTS latest 26.13.1
+	if got := resolveLatestForInstalled(latest, "node", "", false); got != "26.13.1" {
+		t.Fatalf("expected global node latest 26.13.1 when uninstalled, got %q", got)
+	}
+	// Go 1.23.10 -> latest in 1.23 branch is 1.23.12 (not 1.27.4)
+	if got := resolveLatestForInstalled(latest, "go", "1.23.10", true); got != "1.23.12" {
+		t.Fatalf("expected go:1.23 latest 1.23.12, got %q", got)
+	}
+	// PHP 8.3.30 -> latest in 8.3 branch is 8.3.37 (not 8.4.28)
+	if got := resolveLatestForInstalled(latest, "php", "8.3.30", true); got != "8.3.37" {
+		t.Fatalf("expected php:8.3 latest 8.3.37, got %q", got)
+	}
+}
+
+func TestWithEnvOverridesAndRustupEnvIsolation(t *testing.T) {
+	eng := newTestEngine(t)
+	cargoDir := filepath.Join(eng.paths.ToolsDir, "cargo")
+	rustupDir := filepath.Join(eng.paths.ToolsDir, "rustup")
+	if err := os.MkdirAll(cargoDir, 0755); err != nil {
+		t.Fatalf("mkdir cargo: %v", err)
+	}
+	if err := os.MkdirAll(rustupDir, 0755); err != nil {
+		t.Fatalf("mkdir rustup: %v", err)
+	}
+
+	envMap := canonicalProcessEnvMap(eng.paths)
+	if envMap["CARGO_HOME"] != cargoDir || envMap["RUSTUP_HOME"] != rustupDir {
+		t.Fatalf("expected canonical cargo/rustup env vars, got %+v", envMap)
+	}
+
+	merged := withEnvOverrides(
+		[]string{`rustup_home=C:\Foreign\.rustup`, `CARGO_HOME=C:\Foreign\.cargo`, `SystemRoot=C:\Windows`},
+		map[string]string{"RUSTUP_HOME": rustupDir, "CARGO_HOME": cargoDir},
+	)
+	joined := strings.Join(merged, "\n")
+	if strings.Contains(joined, `C:\Foreign`) {
+		t.Fatalf("expected foreign env entries to be replaced case-insensitively, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "RUSTUP_HOME="+rustupDir) || !strings.Contains(joined, "CARGO_HOME="+cargoDir) {
+		t.Fatalf("expected canonical RUSTUP_HOME and CARGO_HOME in merged env, got:\n%s", joined)
+	}
+}
+
+func TestParseLatestNginxWindowsFromHTML(t *testing.T) {
+	sample := `<a href="/download/nginx-1.30.8.zip">nginx/Windows-1.30.8</a> <a href="/download/nginx-1.31.10.zip">nginx/Windows-1.31.10</a>`
+	if got := parseLatestNginxWindowsFromHTML(sample); got != "1.31.10" {
+		t.Fatalf("expected 1.31.10, got %q", got)
+	}
+}
+
+func TestCertPEMSHA1Thumbprint(t *testing.T) {
+	eng := newTestEngine(t)
+	if err := eng.GenerateLocalSSL("test.localhost"); err != nil {
+		t.Fatalf("GenerateLocalSSL failed: %v", err)
+	}
+	thumb := certPEMSHA1Thumbprint(filepath.Join(eng.paths.CertsDir, "test.localhost.pem"))
+	if len(thumb) != 40 {
+		t.Fatalf("expected 40-char hex SHA-1 thumbprint, got %q", thumb)
+	}
+}
+
+func TestStartCoreServicesSafeWhenEmpty(t *testing.T) {
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	t.Setenv("PATH", filepath.Join(sysRoot, "System32"))
+	eng := newTestEngine(t)
+	eng.StartCoreServices()
+	stats := eng.CollectSystemStats()
+	if len(stats.Services) == 0 {
+		t.Fatalf("expected non-empty core service list")
+	}
+}
+
+func TestRedisStartSpecUsesRelativeConfigPath(t *testing.T) {
+	eng := newTestEngine(t)
+	workDir, confArg := eng.redisStartSpec()
+	expectedDir := filepath.Join(eng.paths.DataDir, "redis")
+	if workDir != expectedDir || confArg != "redis.windows.conf" {
+		t.Fatalf("expected workDir=%q confArg=redis.windows.conf, got workDir=%q confArg=%q", expectedDir, workDir, confArg)
+	}
+}
+
+func TestServiceConfigEndpointsEnvelope(t *testing.T) {
+	eng := newTestEngine(t)
+	srv := NewServer(eng)
+
+	for _, ep := range []string{"/api/service-config/nginx", "/api/service-config/redis"} {
+		req := httptest.NewRequest(http.MethodGet, ep, nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", ep, rec.Code, rec.Body.String())
+		}
+		var env map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("unmarshal %s: %v", ep, err)
+		}
+		if env["status"] != "ok" || env["config"] == nil {
+			t.Fatalf("expected wrapped {status:ok, config:...} for %s, got %s", ep, rec.Body.String())
+		}
+	}
+
+	postReq := httptest.NewRequest(http.MethodPost, "/api/service-config/nginx", strings.NewReader(`{"worker_processes":"2","worker_connections":2048,"client_max_body_size":"128m","keepalive_timeout":75,"gzip":true,"server_tokens":false,"restart":false}`))
+	postRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/service-config/nginx = %d: %s", postRec.Code, postRec.Body.String())
+	}
+	var saveEnv struct {
+		Status string      `json:"status"`
+		Config NginxConfig `json:"config"`
+	}
+	if err := json.Unmarshal(postRec.Body.Bytes(), &saveEnv); err != nil {
+		t.Fatalf("unmarshal saveEnv: %v", err)
+	}
+	if saveEnv.Status != "saved" || saveEnv.Config.WorkerProcesses != "2" || !saveEnv.Config.Gzip {
+		t.Fatalf("unexpected POST /api/service-config/nginx response: %+v", saveEnv)
+	}
+}
+
+func TestServiceConfigPresetRoundTrip(t *testing.T) {
+	eng := newTestEngine(t)
+	srv := NewServer(eng)
+
+	// Redis Cache preset round-trip
+	rReq := httptest.NewRequest(http.MethodPost, "/api/service-config/redis", strings.NewReader(`{"port":6379,"bind":"127.0.0.1","protected_mode":"no","maxmemory":"256mb","maxmemory_policy":"allkeys-lru","persistence_mode":"none","maxclients":4096,"databases":16,"restart":false}`))
+	rRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rRec, rReq)
+	if rRec.Code != http.StatusOK {
+		t.Fatalf("POST redis = %d: %s", rRec.Code, rRec.Body.String())
+	}
+	var rEnv struct {
+		Status string      `json:"status"`
+		Config RedisConfig `json:"config"`
+	}
+	if err := json.Unmarshal(rRec.Body.Bytes(), &rEnv); err != nil {
+		t.Fatalf("unmarshal redis: %v", err)
+	}
+	if rEnv.Config.MaxMemory != "256mb" || rEnv.Config.MaxMemoryPolicy != "allkeys-lru" || rEnv.Config.PersistenceMode != "none" || rEnv.Config.ProtectedMode != "no" || rEnv.Config.MaxClients != 4096 {
+		t.Fatalf("redis preset did not persist all fields: %+v", rEnv.Config)
+	}
+
+	// PHP Production preset round-trip
+	phpDir := filepath.Join(eng.paths.ToolsDir, "php", "8.4")
+	if err := os.MkdirAll(phpDir, 0755); err != nil {
+		t.Fatalf("mkdir php: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(phpDir, "php.ini"), []byte("[PHP]\nmemory_limit = 128M\n"), 0644)
+	pReq := httptest.NewRequest(http.MethodPost, "/api/service-config/php-fpm", strings.NewReader(`{"version":"8.4","timezone":"Asia/Jakarta","memory_limit":"512M","upload_max_filesize":"64M","post_max_size":"64M","max_execution_time":120,"max_input_vars":5000,"display_errors":false,"opcache_enable":true,"opcache_memory_consumption":256,"pm":"dynamic","pm_max_children":20,"pm_start_servers":4,"pm_min_spare_servers":2,"pm_max_spare_servers":6,"pm_max_requests":500,"restart":false}`))
+	pRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(pRec, pReq)
+	if pRec.Code != http.StatusOK {
+		t.Fatalf("POST php-fpm = %d: %s", pRec.Code, pRec.Body.String())
+	}
+	var pEnv struct {
+		Status string    `json:"status"`
+		Config PHPConfig `json:"config"`
+	}
+	if err := json.Unmarshal(pRec.Body.Bytes(), &pEnv); err != nil {
+		t.Fatalf("unmarshal php: %v", err)
+	}
+	if pEnv.Config.MaxInputVars != 5000 || pEnv.Config.OpcacheMemoryConsumption != 256 || pEnv.Config.PM != "dynamic" || pEnv.Config.PMMaxChildren != 20 || pEnv.Config.Timezone != "Asia/Jakarta" {
+		t.Fatalf("php preset did not persist all fields: %+v", pEnv.Config)
+	}
+
+	// Postgres High preset round-trip
+	pgToolsDir := filepath.Join(eng.paths.ToolsDir, "postgres", "16", "bin")
+	if err := os.MkdirAll(pgToolsDir, 0755); err != nil {
+		t.Fatalf("mkdir pg tools: %v", err)
+	}
+	pgDir := eng.pgDataDir("16")
+	if err := os.MkdirAll(pgDir, 0755); err != nil {
+		t.Fatalf("mkdir pg: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(pgDir, "PG_VERSION"), []byte("16\n"), 0644)
+	_ = os.WriteFile(filepath.Join(pgDir, "postgresql.conf"), []byte("port = 5432\n"), 0644)
+	_ = os.WriteFile(filepath.Join(pgDir, "pg_hba.conf"), []byte("host all all 127.0.0.1/32 trust\n"), 0644)
+	pgReq := httptest.NewRequest(http.MethodPost, "/api/service-config/postgresql", strings.NewReader(`{"version":"16","port":5432,"listen_addresses":"*","max_connections":300,"shared_buffers":"1GB","effective_cache_size":"4GB","work_mem":"32MB","maintenance_work_mem":"256MB","password_encryption":"scram-sha-256","timezone":"Asia/Jakarta","log_min_duration_statement":1000,"remote_access_mode":"private_vpn","restart":false}`))
+	pgRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(pgRec, pgReq)
+	if pgRec.Code != http.StatusOK {
+		t.Fatalf("POST postgresql = %d: %s", pgRec.Code, pgRec.Body.String())
+	}
+	var pgEnv struct {
+		Status string         `json:"status"`
+		Config PostgresConfig `json:"config"`
+	}
+	if err := json.Unmarshal(pgRec.Body.Bytes(), &pgEnv); err != nil {
+		t.Fatalf("unmarshal postgresql: %v", err)
+	}
+	if pgEnv.Config.EffectiveCacheSize != "4GB" || pgEnv.Config.LogMinDurationStatement != 1000 || pgEnv.Config.RemoteAccessMode != "private_vpn" || pgEnv.Config.Timezone != "Asia/Jakarta" {
+		t.Fatalf("postgres preset did not persist all fields: %+v", pgEnv.Config)
+	}
+
+	// Verify detectServicePreset reflects saved presets instead of hardcoded service names
+	if got := eng.detectServicePreset("redis"); got != "Cache LRU (256MB)" {
+		t.Fatalf("expected redis preset 'Cache LRU (256MB)', got %q", got)
+	}
+	if got := eng.detectServicePreset("postgresql"); got != "High Throughput" {
+		t.Fatalf("expected postgresql preset 'High Throughput', got %q", got)
+	}
+	// PHP saved with max_input_vars=5000, display_errors=false -> Custom
+	if got := eng.detectServicePreset("php-fpm"); got != "Custom" {
+		t.Fatalf("expected php-fpm preset 'Custom', got %q", got)
+	}
+	// Save Laravel / WordPress Optimal preset -> detected accurately
+	pOptReq := httptest.NewRequest(http.MethodPost, "/api/service-config/php-fpm", strings.NewReader(`{"version":"8.4","timezone":"Asia/Jakarta","memory_limit":"512M","upload_max_filesize":"64M","post_max_size":"64M","max_execution_time":120,"max_input_vars":3000,"display_errors":false,"opcache_enable":true,"opcache_memory_consumption":256,"pm":"dynamic","pm_max_children":20,"pm_start_servers":4,"pm_min_spare_servers":2,"pm_max_spare_servers":6,"pm_max_requests":500,"restart":false}`))
+	pOptRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(pOptRec, pOptReq)
+	if pOptRec.Code != http.StatusOK {
+		t.Fatalf("POST php-fpm optimal = %d: %s", pOptRec.Code, pOptRec.Body.String())
+	}
+	if got := eng.detectServicePreset("php-fpm"); got != "Laravel / WordPress Optimal" {
+		t.Fatalf("expected php-fpm preset 'Laravel / WordPress Optimal', got %q", got)
+	}
+}
+
+func TestCloseStopsAllManagedProcesses(t *testing.T) {
+	eng := newTestEngine(t)
+	logPath := filepath.Join(eng.paths.LogsDir, "dummy-app.log")
+	if err := eng.procMgr.Start("app:dummy", "cmd", []string{"/c", "ping -n 30 127.0.0.1 >nul"}, eng.paths.BaseDir, nil, logPath); err != nil {
+		t.Fatalf("start dummy process: %v", err)
+	}
+	if !eng.procMgr.IsRunning("app:dummy") {
+		t.Fatalf("expected dummy process running before Close")
+	}
+	eng.Close()
+	if eng.procMgr.IsRunning("app:dummy") {
+		t.Fatalf("expected dummy process stopped after Engine.Close()")
+	}
+}
+
+func TestStartCoreServicesAndStopAllLifecycle(t *testing.T) {
+	eng := newTestEngine(t)
+	if !dirExists(filepath.Join(eng.paths.NginxDir, "logs")) {
+		t.Fatalf("expected nginx logs dir created by EnsureBaseDirs")
+	}
+	if !dirExists(filepath.Join(eng.paths.NginxDir, "temp")) {
+		t.Fatalf("expected nginx temp dir created by EnsureBaseDirs")
+	}
+
+	// Simulate an enabled Cloudflare profile and verify cfIsServiceEnabled reads store setting.
+	if err := eng.store.SetSetting("cf_autostart:prod", "1"); err != nil {
+		t.Fatalf("SetSetting failed: %v", err)
+	}
+	if !eng.cfIsServiceEnabled("cloudflared@prod.service") {
+		t.Fatalf("expected cfIsServiceEnabled=true when cf_autostart:prod=1")
+	}
+	if err := eng.store.SetSetting("cf_autostart:prod", "0"); err != nil {
+		t.Fatalf("SetSetting failed: %v", err)
+	}
+	if eng.cfIsServiceEnabled("cloudflared@prod.service") {
+		t.Fatalf("expected cfIsServiceEnabled=false when cf_autostart:prod=0")
+	}
+
+	// Verify StopAllServices stops managed core services & blocks subsequent StartCoreServices.
+	logPath := filepath.Join(eng.paths.LogsDir, "core-dummy.log")
+	if err := eng.procMgr.Start("nginx", "cmd", []string{"/c", "ping -n 30 127.0.0.1 >nul"}, eng.paths.BaseDir, nil, logPath); err != nil {
+		t.Fatalf("start dummy nginx: %v", err)
+	}
+	if err := eng.procMgr.Start("php-cgi:8.4", "cmd", []string{"/c", "ping -n 30 127.0.0.1 >nul"}, eng.paths.BaseDir, nil, logPath); err != nil {
+		t.Fatalf("start dummy php-cgi: %v", err)
+	}
+	if err := eng.procMgr.Start("redis", "cmd", []string{"/c", "ping -n 30 127.0.0.1 >nul"}, eng.paths.BaseDir, nil, logPath); err != nil {
+		t.Fatalf("start dummy redis: %v", err)
+	}
+	if err := eng.procMgr.Start("cf:prod", "cmd", []string{"/c", "ping -n 30 127.0.0.1 >nul"}, eng.paths.BaseDir, nil, logPath); err != nil {
+		t.Fatalf("start dummy cf: %v", err)
+	}
+
+	eng.StopAllServices()
+
+	for _, key := range []string{"nginx", "php-cgi:8.4", "redis", "cf:prod"} {
+		if eng.procMgr.IsRunning(key) {
+			t.Fatalf("expected %s stopped after StopAllServices", key)
+		}
+	}
+	eng.StartCoreServices()
+	if !eng.isClosing() {
+		t.Fatalf("expected engine to remain closed after StopAllServices")
+	}
+}
+
+func TestServerCloseUnblocksSSE(t *testing.T) {
+	eng := newTestEngine(t)
+	srv := NewServer(eng)
+	srv.Close()
+	req := httptest.NewRequest(http.MethodGet, "/api/tasks/events", nil)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.Handler().ServeHTTP(rec, req)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("SSE handler did not exit after Server.Close()")
+	}
+}
+
+func TestAttachParentConsolePreservesPipeAndHideConsoleSafe(t *testing.T) {
+	// Ensure AttachParentConsole does not panic or break redirected test stdout.
+	AttachParentConsole()
+	_ = HideConsoleIfStandalone("")
+}
+
+func TestAutoStartAtLoginRegistryLifecycle(t *testing.T) {
+	testSubkey := fmt.Sprintf(`Software\wdev-win-test-%d`, os.Getpid())
+	defer registry.DeleteKey(registry.CURRENT_USER, testSubkey)
+
+	if isAutoStartAtLoginInstalledIn(registry.CURRENT_USER, testSubkey, winRunValueName) {
+		t.Fatalf("expected auto-start not installed initially")
+	}
+	if err := installAutoStartAtLoginIn(registry.CURRENT_USER, testSubkey, winRunValueName, `C:\wdev\wdev-win.exe`); err != nil {
+		t.Fatalf("installAutoStartAtLoginIn failed: %v", err)
+	}
+	if !isAutoStartAtLoginInstalledIn(registry.CURRENT_USER, testSubkey, winRunValueName) {
+		t.Fatalf("expected auto-start installed after installAutoStartAtLoginIn")
+	}
+	if err := uninstallAutoStartAtLoginIn(registry.CURRENT_USER, testSubkey, winRunValueName); err != nil {
+		t.Fatalf("uninstallAutoStartAtLoginIn failed: %v", err)
+	}
+	if isAutoStartAtLoginInstalledIn(registry.CURRENT_USER, testSubkey, winRunValueName) {
+		t.Fatalf("expected auto-start removed after uninstallAutoStartAtLoginIn")
+	}
+	// Idempotent uninstall when already missing
+	if err := uninstallAutoStartAtLoginIn(registry.CURRENT_USER, testSubkey, winRunValueName); err != nil {
+		t.Fatalf("expected idempotent uninstall, got %v", err)
+	}
+}
+
+func TestFolderPickerWindowsDriveAndSubdir(t *testing.T) {
+	eng := newTestEngine(t)
+	srv := NewServer(eng)
+
+	sub := filepath.Join(eng.paths.WebRootBase, "myproject")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/files/list?path="+strings.ReplaceAll(sub, `\`, `%5C`), nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/files/list subdir = %d: %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Path    string `json:"path"`
+		Parent  string `json:"parent"`
+		CanGoUp bool   `json:"can_go_up"`
+		Entries []any  `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal folder picker: %v", err)
+	}
+	if payload.Path != sub || payload.Parent != eng.paths.WebRootBase || !payload.CanGoUp {
+		t.Fatalf("unexpected folder picker response: %+v", payload)
+	}
+
+	// Drive root with colon only (e.g. C:) should normalize cleanly to C:\
+	vol := filepath.VolumeName(eng.paths.WebRootBase)
+	if vol != "" {
+		reqDrive := httptest.NewRequest(http.MethodGet, "/api/files/list?path="+vol, nil)
+		recDrive := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recDrive, reqDrive)
+		if recDrive.Code != http.StatusOK {
+			t.Fatalf("GET /api/files/list drive = %d: %s", recDrive.Code, recDrive.Body.String())
+		}
+		var drivePayload struct {
+			Path    string `json:"path"`
+			CanGoUp bool   `json:"can_go_up"`
+		}
+		if err := json.Unmarshal(recDrive.Body.Bytes(), &drivePayload); err != nil {
+			t.Fatalf("unmarshal drive response: %v", err)
+		}
+		if drivePayload.Path != vol+`\` || drivePayload.CanGoUp {
+			t.Fatalf("expected %s\\ with can_go_up=false, got %+v", vol, drivePayload)
+		}
+	}
+}
+
+func TestPHPExtensionDiscoveryAndIniToggle(t *testing.T) {
+	eng := newTestEngine(t)
+	srv := NewServer(eng)
+
+	phpDir := filepath.Join(eng.paths.ToolsDir, "php", "8.4")
+	extDir := filepath.Join(phpDir, "ext")
+	if err := os.MkdirAll(extDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	iniPath := filepath.Join(phpDir, "php.ini")
+	if err := os.WriteFile(iniPath, []byte("[PHP]\nextension_dir = \"ext\"\nextension=curl\n;extension=sockets\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, dll := range []string{"php_curl.dll", "php_sockets.dll", "php_opcache.dll"} {
+		if err := os.WriteFile(filepath.Join(extDir, dll), []byte("dll"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg, err := eng.GetPHPConfig("8.4")
+	if err != nil {
+		t.Fatalf("GetPHPConfig failed: %v", err)
+	}
+	var sawRedis, sawCurl, sawSockets bool
+	for _, ext := range cfg.Extensions {
+		switch ext.Name {
+		case "redis":
+			sawRedis = true
+			if ext.Source != "pecl" || ext.DLLPresent || ext.Enabled {
+				t.Fatalf("unexpected redis item: %+v", ext)
+			}
+		case "curl":
+			sawCurl = true
+			if !ext.DLLPresent || !ext.Enabled {
+				t.Fatalf("expected curl enabled & dll_present: %+v", ext)
+			}
+		case "sockets":
+			sawSockets = true
+			if !ext.DLLPresent || ext.Enabled {
+				t.Fatalf("expected sockets dll_present=true enabled=false: %+v", ext)
+			}
+		case "opcache":
+			t.Fatalf("did not expect opcache in toggleable extension list")
+		}
+	}
+	if !sawRedis || !sawCurl || !sawSockets {
+		t.Fatalf("missing expected extensions: redis=%v curl=%v sockets=%v", sawRedis, sawCurl, sawSockets)
+	}
+
+	// Enable sockets via HTTP endpoint
+	req := httptest.NewRequest(http.MethodPost, "/api/service-config/php-fpm/extension", strings.NewReader(`{"version":"8.4","name":"sockets","action":"enable","restart":false}`))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST extension enable = %d: %s", rec.Code, rec.Body.String())
+	}
+	iniAfter, _ := os.ReadFile(iniPath)
+	if !parseEnabledPHPExtensions(string(iniAfter))["sockets"] {
+		t.Fatalf("expected sockets enabled in php.ini, got:\n%s", string(iniAfter))
+	}
+
+	// Disable sockets via HTTP endpoint
+	req2 := httptest.NewRequest(http.MethodPost, "/api/service-config/php-fpm/extension", strings.NewReader(`{"version":"8.4","name":"sockets","action":"disable","restart":false}`))
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("POST extension disable = %d: %s", rec2.Code, rec2.Body.String())
+	}
+	iniAfter2, _ := os.ReadFile(iniPath)
+	if parseEnabledPHPExtensions(string(iniAfter2))["sockets"] {
+		t.Fatalf("expected sockets disabled in php.ini, got:\n%s", string(iniAfter2))
+	}
+}

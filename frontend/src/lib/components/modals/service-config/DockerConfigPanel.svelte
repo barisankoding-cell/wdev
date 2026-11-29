@@ -67,6 +67,7 @@
 		config = $bindable(),
 		saving = false,
 		formError = '',
+		formId = '',
 		showActions = true,
 		onSave,
 		onCancel
@@ -74,6 +75,7 @@
 		config: DockerConfig;
 		saving?: boolean;
 		formError?: string;
+		formId?: string;
 		showActions?: boolean;
 		onSave?: (payload: Record<string, unknown>) => void;
 		onCancel?: () => void;
@@ -179,7 +181,7 @@
 	}
 </script>
 
-<form onsubmit={handleSubmit} class="flex flex-col gap-5">
+<form id={formId || undefined} onsubmit={handleSubmit} class="flex flex-col gap-5">
 	{#if formError}
 		<Alert.Root variant="destructive">
 			<AlertCircleIcon />

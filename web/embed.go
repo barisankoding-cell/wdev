@@ -13,6 +13,12 @@ import (
 //go:embed all:static
 var staticFS embed.FS
 
+// FaviconPNG returns the embedded 32x32 PNG icon bytes for desktop tray integration.
+func FaviconPNG() []byte {
+	b, _ := staticFS.ReadFile("static/favicon-32x32.png")
+	return b
+}
+
 // Handler returns an http.Handler that serves the embedded Svelte SPA assets
 // with history-API fallback to index.html for client-side routes.
 func Handler() http.Handler {

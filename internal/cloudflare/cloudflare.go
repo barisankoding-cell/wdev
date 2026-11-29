@@ -64,15 +64,20 @@ type Manager struct {
 	apiBaseURL          string
 	httpClient          *http.Client
 
-	// Hook untuk unit testing
-	lookPathFn       func(string) (string, error)
-	runCmdFn         func(ctx context.Context, env []string, name string, args ...string) ([]byte, error)
-	isServiceActiveFn  func(unit string) bool
-	isServiceEnabledFn func(unit string) bool
-	anyTunnelProcFn    func() bool
-	runPrivilegedFn    func(bin string, args ...string) (string, error)
-	startLoginCmdFn    func(ctx context.Context, homeDir, binPath string) (io.ReadCloser, func() error, error)
-	skipNginxExec      bool
+	// Hook untuk unit testing & platform abstraction
+	lookPathFn          func(string) (string, error)
+	runCmdFn            func(ctx context.Context, env []string, name string, args ...string) ([]byte, error)
+	isServiceActiveFn   func(unit string) bool
+	isServiceEnabledFn  func(unit string) bool
+	anyTunnelProcFn     func() bool
+	runPrivilegedFn     func(bin string, args ...string) (string, error)
+	startLoginCmdFn     func(ctx context.Context, homeDir, binPath string) (io.ReadCloser, func() error, error)
+	ensureRunnerReadyFn func() error
+	isRunnerReadyFn     func() bool
+	controlProfileFn    func(profile, unit, action string) (string, error)
+	getProfileLogsFn    func(profile string, lines int) (string, error)
+	reloadNginxFn       func() error
+	skipNginxExec       bool
 
 	loginMu sync.Mutex
 	loginSessions map[string]*LoginSession
@@ -207,6 +212,86 @@ func (m *Manager) SetSudoPasswordFn(fn func() string) {
 	m.sudoPassFn = fn
 }
 
+// SetLocalCertsDir mengganti direktori sertifikat lokal (misal untuk Windows).
+func (m *Manager) SetLocalCertsDir(dir string) {
+	if strings.TrimSpace(dir) != "" {
+		m.localCertsDir = strings.TrimSpace(dir)
+	}
+}
+
+// SetLookPathFn mengganti fungsi pencarian binary eksternal (misal untuk lokasi portable Windows).
+func (m *Manager) SetLookPathFn(fn func(string) (string, error)) {
+	if fn != nil {
+		m.lookPathFn = fn
+	}
+}
+
+// SetReloadNginxFn mengganti mekanisme test & reload Nginx untuk platform non-systemd.
+func (m *Manager) SetReloadNginxFn(fn func() error) {
+	m.reloadNginxFn = fn
+}
+
+// SetServiceRunnerHooks menyuntikkan runner layanan khusus platform (misal Windows Job Object).
+func (m *Manager) SetServiceRunnerHooks(
+	controlFn func(profile, unit, action string) (string, error),
+	logsFn func(profile string, lines int) (string, error),
+	activeFn func(unit string) bool,
+	enabledFn func(unit string) bool,
+	anyProcFn func() bool,
+	ensureReadyFn func() error,
+	isReadyFn func() bool,
+) {
+	if controlFn != nil {
+		m.controlProfileFn = controlFn
+	}
+	if logsFn != nil {
+		m.getProfileLogsFn = logsFn
+	}
+	if activeFn != nil {
+		m.isServiceActiveFn = activeFn
+	}
+	if enabledFn != nil {
+		m.isServiceEnabledFn = enabledFn
+	}
+	if anyProcFn != nil {
+		m.anyTunnelProcFn = anyProcFn
+	}
+	if ensureReadyFn != nil {
+		m.ensureRunnerReadyFn = ensureReadyFn
+	}
+	if isReadyFn != nil {
+		m.isRunnerReadyFn = isReadyFn
+	}
+}
+
+func (m *Manager) ensureRunnerTemplate() error {
+	if m.ensureRunnerReadyFn != nil {
+		return m.ensureRunnerReadyFn()
+	}
+	return m.EnsureSystemdTemplate()
+}
+
+func (m *Manager) isRunnerReady() bool {
+	if m.isRunnerReadyFn != nil {
+		return m.isRunnerReadyFn()
+	}
+	return fileExists(m.systemdTemplatePath)
+}
+
+func (m *Manager) controlServiceUnit(profile, unit, action string) (string, error) {
+	if m.controlProfileFn != nil {
+		return m.controlProfileFn(profile, unit, action)
+	}
+	switch action {
+	case "enable-now":
+		return m.runPrivileged("systemctl", "enable", "--now", unit)
+	case "disable-now":
+		return m.runPrivileged("systemctl", "disable", "--now", unit)
+	default:
+		return m.runPrivileged("systemctl", action, unit)
+	}
+}
+
 func (m *Manager) baseDir() string {
 	return filepath.Join(m.cfg.WdevEtc, "cloudflare")
 }
@@ -285,7 +370,7 @@ func (m *Manager) GetStatus() TunnelStatus {
 	bin, err := m.lookPathFn("cloudflared")
 	installed := err == nil && bin != ""
 
-	unitReady := fileExists(m.systemdTemplatePath)
+	unitReady := m.isRunnerReady()
 	profilesMap := m.collectProfileMap()
 	exposures := m.collectExposures()
 
@@ -747,19 +832,19 @@ func (m *Manager) ExposeWithOptions(opts ExposeOptions) (*ExposeResult, error) {
 		}
 	}
 
-	// Pastikan env & systemd template terpasang dan restart layanan profil jika ada
+	// Pastikan env & runner template terpasang dan restart layanan profil jika ada
 	if profExists {
 		_ = m.writeProfileRunnerFiles(profInfo)
 		unit := profileServiceUnit(profile)
-		if fileExists(m.systemdTemplatePath) {
+		if m.isRunnerReady() {
 			if m.isServiceActiveFn(unit) {
-				_, _ = m.runPrivileged("systemctl", "restart", unit)
+				_, _ = m.controlServiceUnit(profile, unit, "restart")
 			} else if profInfo.HasCredentials {
-				_, _ = m.runPrivileged("systemctl", "enable", "--now", unit)
+				_, _ = m.controlServiceUnit(profile, unit, "enable-now")
 			}
 		}
 	} else if m.isServiceActiveFn("cloudflared") {
-		_, _ = m.runPrivileged("systemctl", "restart", "cloudflared")
+		_, _ = m.controlServiceUnit("", "cloudflared", "restart")
 	}
 
 	return &ExposeResult{
@@ -890,11 +975,11 @@ func (m *Manager) UnexposeWithResult(localDomain, profile string) (*UnexposeResu
 	for _, prof := range changedProfiles {
 		unit := profileServiceUnit(prof)
 		if m.isServiceActiveFn(unit) {
-			_, _ = m.runPrivileged("systemctl", "restart", unit)
+			_, _ = m.controlServiceUnit(prof, unit, "restart")
 		}
 	}
 	if m.isServiceActiveFn("cloudflared") {
-		_, _ = m.runPrivileged("systemctl", "restart", "cloudflared")
+		_, _ = m.controlServiceUnit("", "cloudflared", "restart")
 	}
 
 	if publicHost != "" {
@@ -978,7 +1063,7 @@ func (m *Manager) clearLocalOrRemoteRouteOnly(localDomain, profile, publicHost s
 				}
 				unit := profileServiceUnit(cleanProfile)
 				if m.isServiceActiveFn(unit) {
-					_, _ = m.runPrivileged("systemctl", "restart", unit)
+					_, _ = m.controlServiceUnit(cleanProfile, unit, "restart")
 				}
 			}
 		}

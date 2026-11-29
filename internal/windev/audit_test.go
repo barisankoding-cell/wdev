@@ -1,0 +1,152 @@
+//go:build windows
+
+package windev
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestAuditDetectsAndRepairsForeignToolchainsSafely(t *testing.T) {
+	eng := newTestEngine(t)
+
+	// 1. Create canonical wdev Go binary (must NOT be flagged or deleted)
+	canonGoDir := filepath.Join(eng.paths.ToolsDir, "go", "bin")
+	if err := os.MkdirAll(canonGoDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	canonGo := filepath.Join(canonGoDir, "go.exe")
+	if err := os.WriteFile(canonGo, []byte("canonical-go"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Create simulated foreign toolchain directory & binaries outside wdev
+	foreignRoot := t.TempDir()
+	foreignGoDir := filepath.Join(foreignRoot, "foreign-go", "bin")
+	foreignNodeDir := filepath.Join(foreignRoot, "foreign-node")
+	if err := os.MkdirAll(foreignGoDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(foreignNodeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	foreignGo := filepath.Join(foreignGoDir, "go.exe")
+	foreignNode := filepath.Join(foreignNodeDir, "node.exe")
+	if err := os.WriteFile(foreignGo, []byte("foreign-go"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(foreignNode, []byte("foreign-node"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Audit against the simulated PATH (skip real HKCU/HKLM mutation in unit test)
+	findings := eng.auditToolchainWith(
+		context.Background(),
+		nil,
+		[]string{canonGoDir, foreignGoDir, foreignNodeDir},
+		nil,
+		filepath.Join(foreignRoot, "empty-home"),
+		false,
+	)
+
+	var foundGo, foundNode bool
+	for _, f := range findings {
+		if f.Kind == "foreign-binary" && f.Tool == "go" {
+			foundGo = true
+			if f.Paths[0] != foreignGo {
+				t.Fatalf("expected foreign go path %s, got %v", foreignGo, f.Paths)
+			}
+		}
+		if f.Kind == "foreign-binary" && f.Tool == "node" {
+			foundNode = true
+		}
+	}
+	if !foundGo || !foundNode {
+		t.Fatalf("expected foreign go and node findings, got %+v", findings)
+	}
+
+	// 4. Verify canonical path recognition and protected system path guards
+	if !eng.paths.isCanonicalWdevPath(canonGo) {
+		t.Fatalf("expected %s to be recognized as canonical wdev path", canonGo)
+	}
+	if eng.paths.isCanonicalWdevPath(foreignGo) {
+		t.Fatalf("did not expect %s to be canonical", foreignGo)
+	}
+	if !isProtectedWindowsSystemPath(`C:\Windows\System32`) {
+		t.Fatalf("expected System32 to be protected")
+	}
+	if isSafeForeignDirToDelete(`C:\Windows`) {
+		t.Fatalf("expected C:\\Windows to NEVER be safe to delete")
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if isSafeForeignDirToDelete(home) {
+			t.Fatalf("expected user home root %s to NEVER be safe to delete", home)
+		}
+	}
+
+	// 5. Simulate deleting foreign binaries directly as RepairToolchain does for foreign-binary findings
+	for _, f := range findings {
+		if f.Kind == "foreign-binary" {
+			for _, p := range f.Paths {
+				if eng.paths.isCanonicalWdevPath(p) || isProtectedWindowsSystemPath(p) {
+					t.Fatalf("unsafe path queued for deletion: %s", p)
+				}
+				if err := os.Remove(p); err != nil {
+					t.Fatalf("failed removing foreign binary %s: %v", p, err)
+				}
+			}
+		}
+	}
+
+	if !fileExists(canonGo) {
+		t.Fatalf("canonical wdev go.exe was deleted!")
+	}
+	if fileExists(foreignGo) || fileExists(foreignNode) {
+		t.Fatalf("expected foreign binaries to be removed")
+	}
+}
+
+func TestAuditIgnoresCacheOnlyDotBunAndSetsBunInstallEnv(t *testing.T) {
+	eng := newTestEngine(t)
+	bunDir := filepath.Join(eng.paths.ToolsDir, "bun")
+	if err := os.MkdirAll(bunDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	envMap := canonicalProcessEnvMap(eng.paths)
+	if envMap["BUN_INSTALL"] != bunDir {
+		t.Fatalf("expected BUN_INSTALL=%q, got %q", bunDir, envMap["BUN_INSTALL"])
+	}
+
+	home := t.TempDir()
+	cacheOnlyBun := filepath.Join(home, ".bun", "install", "cache")
+	if err := os.MkdirAll(cacheOnlyBun, 0755); err != nil {
+		t.Fatal(err)
+	}
+	findings := eng.auditToolchainWith(context.Background(), nil, nil, nil, home, false)
+	for _, f := range findings {
+		if f.Tool == "bun" {
+			t.Fatalf("did not expect cache-only ~/.bun to be flagged as foreign SDK, got %+v", f)
+		}
+	}
+
+	// If an actual foreign bun.exe exists inside ~/.bun/bin, it MUST still be flagged.
+	bunBinDir := filepath.Join(home, ".bun", "bin")
+	if err := os.MkdirAll(bunBinDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bunBinDir, "bun.exe"), []byte("foreign-bun"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	findingsWithBin := eng.auditToolchainWith(context.Background(), nil, nil, nil, home, false)
+	var foundBun bool
+	for _, f := range findingsWithBin {
+		if f.Kind == "foreign-dir" && f.Tool == "bun" {
+			foundBun = true
+		}
+	}
+	if !foundBun {
+		t.Fatalf("expected ~/.bun with bin/bun.exe to be flagged as foreign-dir, got %+v", findingsWithBin)
+	}
+}

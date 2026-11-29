@@ -66,13 +66,55 @@
 		return folders.filter((f) => f.name.toLowerCase().includes(q));
 	});
 
+	function isWindowsPath(p: string): boolean {
+		const t = p.trim();
+		return /^[A-Za-z]:([\\/]|$)/.test(t) || t.startsWith('\\\\');
+	}
+
+	function joinDirPath(base: string, name: string): string {
+		if (isWindowsPath(base)) {
+			const cleanBase = base.trim().replace(/\//g, '\\');
+			return cleanBase.endsWith('\\') ? `${cleanBase}${name}` : `${cleanBase}\\${name}`;
+		}
+		const cleanBase = base.trim().replace(/\/+$/, '');
+		return cleanBase === '' || cleanBase === '/' ? `/${name}` : `${cleanBase}/${name}`;
+	}
+
+	function pathMatchesRoot(target: string, root: string): boolean {
+		if (isWindowsPath(target) || isWindowsPath(root)) {
+			const tNorm = target.replace(/\//g, '\\').toLowerCase();
+			const rNorm = root.replace(/\//g, '\\').toLowerCase();
+			if (tNorm === rNorm) return true;
+			return rNorm.endsWith('\\') ? tNorm.startsWith(rNorm) : tNorm.startsWith(rNorm + '\\');
+		}
+		return target === root || target.startsWith(root + '/');
+	}
+
 	const breadcrumbs = $derived.by(() => {
 		if (!currentPath) return [];
 		const matchedRoot = roots
-			.filter((r) => currentPath === r.path || currentPath.startsWith(r.path + '/'))
+			.filter((r) => pathMatchesRoot(currentPath, r.path))
 			.sort((a, b) => a.path.length - b.path.length)[0];
 
 		const segments: { label: string; path: string; clickable: boolean }[] = [];
+		if (isWindowsPath(currentPath)) {
+			const norm = currentPath.trim().replace(/\//g, '\\');
+			const m = norm.match(/^([A-Za-z]:)\\?(.*)$/);
+			if (m) {
+				const driveRoot = `${m[1]}\\`;
+				const driveClickable = !matchedRoot || driveRoot.length >= matchedRoot.path.length;
+				segments.push({ label: m[1], path: driveRoot, clickable: driveClickable });
+				const rest = m[2].split('\\').filter(Boolean);
+				let acc = driveRoot;
+				for (const part of rest) {
+					acc = acc.endsWith('\\') ? `${acc}${part}` : `${acc}\\${part}`;
+					const clickable = !matchedRoot || acc.length >= matchedRoot.path.length;
+					segments.push({ label: part, path: acc, clickable });
+				}
+				return segments;
+			}
+		}
+
 		const parts = currentPath.split('/').filter(Boolean);
 		let acc = '';
 		for (const part of parts) {
@@ -89,14 +131,36 @@
 		filterQuery = '';
 
 		const candidates: string[] = [];
-		const trimmed = targetPath.trim().replace(/\/+$/, '');
-		if (trimmed.startsWith('/')) {
-			let cur = trimmed;
-			while (cur.length > 1) {
+		const raw = targetPath.trim();
+		if (isWindowsPath(raw)) {
+			let cur = raw.replace(/\//g, '\\');
+			if (/^[A-Za-z]:$/.test(cur)) cur += '\\';
+			while (cur.length > 3 && cur.endsWith('\\')) {
+				cur = cur.slice(0, -1);
+			}
+			while (cur.length >= 2) {
 				candidates.push(cur);
-				const idx = cur.lastIndexOf('/');
-				if (idx <= 0) break;
-				cur = cur.slice(0, idx);
+				if (/^[A-Za-z]:\\?$/.test(cur)) break;
+				const idx = cur.lastIndexOf('\\');
+				if (idx < 0) break;
+				if (idx <= 2 && /^[A-Za-z]:\\/.test(cur)) {
+					cur = cur.slice(0, 3);
+				} else {
+					cur = cur.slice(0, idx);
+				}
+			}
+		} else {
+			const trimmed = raw.replace(/\/+$/, '');
+			if (trimmed.startsWith('/')) {
+				let cur = trimmed;
+				while (cur.length > 1) {
+					candidates.push(cur);
+					const idx = cur.lastIndexOf('/');
+					if (idx <= 0) break;
+					cur = cur.slice(0, idx);
+				}
+			} else if (trimmed) {
+				candidates.push(trimmed);
 			}
 		}
 		candidates.push('');
@@ -126,13 +190,13 @@
 	}
 
 	async function handleCreateFolder() {
-		const name = newFolderName.trim().replace(/^\/+|\/+$/g, '');
+		const name = newFolderName.trim().replace(/^[\\/]+|[\\/]+$/g, '');
 		if (!name || !currentPath) return;
-		if (name.includes('/')) {
+		if (name.includes('/') || name.includes('\\')) {
 			toast.warning(t('webstack.folderPicker.singleFolderWarning'));
 			return;
 		}
-		const target = `${currentPath === '/' ? '' : currentPath}/${name}`;
+		const target = joinDirPath(currentPath, name);
 		creatingFolder = true;
 		try {
 			await api.mkdirFile(target);
@@ -203,7 +267,9 @@
 		<!-- Breadcrumb + Actions -->
 		<div class="flex flex-col gap-2 rounded-lg border bg-muted/30 px-2.5 py-2 sm:flex-row sm:items-center sm:justify-between">
 			<div class="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-xs">
-				<span class="font-mono text-muted-foreground">/</span>
+				{#if !isWindowsPath(currentPath)}
+					<span class="font-mono text-muted-foreground">/</span>
+				{/if}
 				{#each breadcrumbs as seg, idx (seg.path)}
 					{#if idx > 0}
 						<ChevronRightIcon class="size-3.5 shrink-0 text-muted-foreground" />

@@ -44,3 +44,21 @@ func TestToolchains(t *testing.T) {
 			s.ID, s.Name, s.Installed, s.InstalledVersion, s.LatestVersion, s.HasUpdate, s.ExtraInfo)
 	}
 }
+
+func TestNormalizeRuntimeInstallVersions(t *testing.T) {
+	if got := normalizeNodeInstallVersion(""); got != "22" {
+		t.Fatalf("empty node version = %q, want 22", got)
+	}
+	if got := normalizeNodeInstallVersion(" v22.14.0 "); got != "22.14.0" {
+		t.Fatalf("node version with v prefix = %q, want 22.14.0", got)
+	}
+	if got := normalizeJavaInstallMajor(""); got != "21" {
+		t.Fatalf("empty java version = %q, want 21", got)
+	}
+	if got := normalizeJavaInstallMajor("21.0.6+7"); got != "21" {
+		t.Fatalf("java full version = %q, want 21", got)
+	}
+	if got := normalizeJavaInstallMajor("v17.0.14"); got != "17" {
+		t.Fatalf("java v-prefixed version = %q, want 17", got)
+	}
+}

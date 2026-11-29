@@ -3003,7 +3003,8 @@ func validateInstallItemLocale(rawComponent, rawVersion, lang string) (component
 	}
 	switch component {
 	case "node", "java", "postgres", "php", "php-stack":
-		if !runtimeVerRe.MatchString(strings.TrimPrefix(reqVersion, "v")) {
+		reqVersion = strings.TrimPrefix(reqVersion, "v")
+		if !runtimeVerRe.MatchString(reqVersion) {
 			return "", "", i18n.Pick(lang, "Invalid version parameter format", "Format parameter version tidak valid")
 		}
 	case "zsh", "zsh-p10k":

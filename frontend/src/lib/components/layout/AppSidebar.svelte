@@ -38,57 +38,82 @@
 		items: NavItem[];
 	}
 
-	const navGroups = $derived<NavGroup[]>([
-		{
-			title: t('layout.nav.groups.overview'),
-			items: [{ label: t('layout.nav.items.dashboard'), href: '/', icon: ActivityIcon }]
-		},
-		{
-			title: t('layout.nav.groups.webDev'),
-			items: [
-				{ label: t('layout.nav.items.webstack'), href: '/webstack', icon: GlobeIcon },
-				{ label: t('layout.nav.items.compose'), href: '/compose', icon: ContainerIcon },
-				{ label: t('layout.nav.items.switchers'), href: '/switchers', icon: ArrowLeftRightIcon },
-				{ label: t('layout.nav.items.toolchains'), href: '/toolchains', icon: WrenchIcon },
-				{ label: t('layout.nav.items.workspace'), href: '/workspace', icon: MonitorIcon }
-			]
-		},
-		{
-			title: t('layout.nav.groups.systemFiles'),
-			items: [
-				{ label: t('layout.nav.items.ports'), href: '/ports', icon: EthernetPortIcon },
-				{ label: t('layout.nav.items.files'), href: '/files', icon: FolderOpenIcon },
-			{ label: t('layout.nav.items.terminal'), href: '/terminal', icon: SquareTerminalIcon },
-			{ label: t('layout.nav.items.security'), href: '/security', icon: ShieldAlertIcon }
-		]
-		},
-		modeStore.mode === 'edge'
-			? {
-					title: t('layout.nav.groups.networkEdge'),
-					items: [
-						{ label: t('layout.nav.items.powerdnsEdge'), href: '/powerdns', icon: NetworkIcon },
-						{ label: t('layout.nav.items.cloudflare'), href: '/cloudflare', icon: CloudIcon },
-						{ label: t('layout.nav.items.mailEdge'), href: '/mail', icon: MailIcon }
-					]
-			  }
-			: modeStore.mode === 'vps'
-				? {
-						title: t('layout.nav.groups.domainDnsMail'),
+	const navGroups = $derived<NavGroup[]>(
+		cp.isWinDev
+			? [
+					{
+						title: t('layout.nav.groups.overview'),
+						items: [{ label: t('layout.nav.items.dashboard'), href: '/', icon: ActivityIcon }]
+					},
+					{
+						title: t('layout.nav.groups.webDev'),
 						items: [
-							{ label: t('layout.nav.items.powerdnsVps'), href: '/powerdns', icon: GlobeIcon },
-							{ label: t('layout.nav.items.cloudflare'), href: '/cloudflare', icon: CloudIcon },
-							{ label: t('layout.nav.items.mailVps'), href: '/mail', icon: MailIcon }
+							{ label: t('layout.nav.items.webstack'), href: '/webstack', icon: GlobeIcon },
+							{ label: t('layout.nav.items.switchers'), href: '/switchers', icon: ArrowLeftRightIcon },
+							{ label: t('layout.nav.items.toolchains'), href: '/toolchains', icon: WrenchIcon }
 						]
-				  }
-				: {
+					},
+					{
 						title: t('layout.nav.groups.optionalExpose'),
 						items: [{ label: t('layout.nav.items.cloudflare'), href: '/cloudflare', icon: CloudIcon }]
-				  },
-		{
-			title: t('layout.nav.groups.installSetup'),
-			items: [{ label: t('layout.nav.items.setup'), href: '/setup', icon: ZapIcon }]
-		}
-	]);
+					},
+					{
+						title: t('layout.nav.groups.installSetup'),
+						items: [{ label: t('layout.nav.items.setup'), href: '/setup', icon: ZapIcon }]
+					}
+			  ]
+			: [
+					{
+						title: t('layout.nav.groups.overview'),
+						items: [{ label: t('layout.nav.items.dashboard'), href: '/', icon: ActivityIcon }]
+					},
+					{
+						title: t('layout.nav.groups.webDev'),
+						items: [
+							{ label: t('layout.nav.items.webstack'), href: '/webstack', icon: GlobeIcon },
+							{ label: t('layout.nav.items.compose'), href: '/compose', icon: ContainerIcon },
+							{ label: t('layout.nav.items.switchers'), href: '/switchers', icon: ArrowLeftRightIcon },
+							{ label: t('layout.nav.items.toolchains'), href: '/toolchains', icon: WrenchIcon },
+							{ label: t('layout.nav.items.workspace'), href: '/workspace', icon: MonitorIcon }
+						]
+					},
+					{
+						title: t('layout.nav.groups.systemFiles'),
+						items: [
+							{ label: t('layout.nav.items.ports'), href: '/ports', icon: EthernetPortIcon },
+							{ label: t('layout.nav.items.files'), href: '/files', icon: FolderOpenIcon },
+							{ label: t('layout.nav.items.terminal'), href: '/terminal', icon: SquareTerminalIcon },
+							{ label: t('layout.nav.items.security'), href: '/security', icon: ShieldAlertIcon }
+						]
+					},
+					modeStore.mode === 'edge'
+						? {
+								title: t('layout.nav.groups.networkEdge'),
+								items: [
+									{ label: t('layout.nav.items.powerdnsEdge'), href: '/powerdns', icon: NetworkIcon },
+									{ label: t('layout.nav.items.cloudflare'), href: '/cloudflare', icon: CloudIcon },
+									{ label: t('layout.nav.items.mailEdge'), href: '/mail', icon: MailIcon }
+								]
+						  }
+						: modeStore.mode === 'vps'
+							? {
+									title: t('layout.nav.groups.domainDnsMail'),
+									items: [
+										{ label: t('layout.nav.items.powerdnsVps'), href: '/powerdns', icon: GlobeIcon },
+										{ label: t('layout.nav.items.cloudflare'), href: '/cloudflare', icon: CloudIcon },
+										{ label: t('layout.nav.items.mailVps'), href: '/mail', icon: MailIcon }
+									]
+							  }
+							: {
+									title: t('layout.nav.groups.optionalExpose'),
+									items: [{ label: t('layout.nav.items.cloudflare'), href: '/cloudflare', icon: CloudIcon }]
+							  },
+					{
+						title: t('layout.nav.groups.installSetup'),
+						items: [{ label: t('layout.nav.items.setup'), href: '/setup', icon: ZapIcon }]
+					}
+			  ]
+	);
 
 	const sidebar = useSidebar();
 
@@ -161,53 +186,57 @@
 				</span>
 				<span class="truncate">{cp.systemStatus?.os_name || t('layout.nav.footer.defaultSub')}</span>
 			</div>
-			<button
-				type="button"
-				onclick={() => {
-					if (sidebar.isMobile) sidebar.setOpenMobile(false);
-					modeStore.openModal();
-				}}
-				class="inline-flex sm:hidden shrink-0 items-center gap-1.5 rounded-md border border-sidebar-border px-2 py-1 text-[11px] font-medium text-sidebar-foreground hover:bg-sidebar-accent"
-				aria-label={t('layout.nav.footer.changeModeAria')}
-			>
-				{#if modeStore.mode === 'vps'}
-					<ServerIcon class="size-3 text-primary" />
-					<span>{t('layout.nav.footer.modeVpsShort')}</span>
-				{:else if modeStore.mode === 'local'}
-					<LaptopIcon class="size-3 text-primary" />
-					<span>{t('layout.nav.footer.modeLocalShort')}</span>
-				{:else}
-					<NetworkIcon class="size-3 text-primary" />
-					<span>{t('layout.nav.footer.modeEdgeShort')}</span>
-				{/if}
-			</button>
-		</div>
-		<Sidebar.Menu>
-			<Sidebar.MenuItem>
-				<Sidebar.MenuButton
-					variant="outline"
-					tooltipContent={t('layout.nav.footer.restartSystem')}
-					class="text-destructive hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/20"
-					aria-label={t('layout.nav.footer.restartSystemAria')}
+			{#if !cp.isWinDev}
+				<button
+					type="button"
 					onclick={() => {
 						if (sidebar.isMobile) sidebar.setOpenMobile(false);
-						void cp.restartSystem();
+						modeStore.openModal();
 					}}
+					class="inline-flex sm:hidden shrink-0 items-center gap-1.5 rounded-md border border-sidebar-border px-2 py-1 text-[11px] font-medium text-sidebar-foreground hover:bg-sidebar-accent"
+					aria-label={t('layout.nav.footer.changeModeAria')}
 				>
-					{#snippet child({ props })}
-						<button type="button" disabled={cp.systemRestarting} {...props}>
-							{#if cp.systemRestarting}
-								<Spinner />
-								<span>{t('layout.nav.footer.restartingSystem')}</span>
-							{:else}
-								<PowerIcon />
-								<span>{t('layout.nav.footer.restartSystem')}</span>
-							{/if}
-						</button>
-					{/snippet}
-				</Sidebar.MenuButton>
-			</Sidebar.MenuItem>
-		</Sidebar.Menu>
+					{#if modeStore.mode === 'vps'}
+						<ServerIcon class="size-3 text-primary" />
+						<span>{t('layout.nav.footer.modeVpsShort')}</span>
+					{:else if modeStore.mode === 'local'}
+						<LaptopIcon class="size-3 text-primary" />
+						<span>{t('layout.nav.footer.modeLocalShort')}</span>
+					{:else}
+						<NetworkIcon class="size-3 text-primary" />
+						<span>{t('layout.nav.footer.modeEdgeShort')}</span>
+					{/if}
+				</button>
+			{/if}
+		</div>
+		{#if !cp.isWinDev}
+			<Sidebar.Menu>
+				<Sidebar.MenuItem>
+					<Sidebar.MenuButton
+						variant="outline"
+						tooltipContent={t('layout.nav.footer.restartSystem')}
+						class="text-destructive hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/20"
+						aria-label={t('layout.nav.footer.restartSystemAria')}
+						onclick={() => {
+							if (sidebar.isMobile) sidebar.setOpenMobile(false);
+							void cp.restartSystem();
+						}}
+					>
+						{#snippet child({ props })}
+							<button type="button" disabled={cp.systemRestarting} {...props}>
+								{#if cp.systemRestarting}
+									<Spinner />
+									<span>{t('layout.nav.footer.restartingSystem')}</span>
+								{:else}
+									<PowerIcon />
+									<span>{t('layout.nav.footer.restartSystem')}</span>
+								{/if}
+							</button>
+						{/snippet}
+					</Sidebar.MenuButton>
+				</Sidebar.MenuItem>
+			</Sidebar.Menu>
+		{/if}
 	</Sidebar.Footer>
 	<Sidebar.Rail />
 </Sidebar.Root>

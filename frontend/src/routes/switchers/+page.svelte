@@ -10,6 +10,7 @@
 	import type { RuntimeInfo, SwitchersMap } from '#lib/types/api.js';
 	import { toast } from 'svelte-sonner';
 	import CheckIcon from '@lucide/svelte/icons/check';
+	import DownloadIcon from '@lucide/svelte/icons/download';
 	import SettingsIcon from '@lucide/svelte/icons/settings';
 
 	let switchers = $state<SwitchersMap>({});
@@ -33,12 +34,25 @@
 	});
 
 	function isCurrentVersion(item: RuntimeInfo, ver: string): boolean {
-		if (item.active_major) {
-			return item.active_major === ver || item.active_major === ver.replace(/^v/, '');
-		}
 		const cleanActive = (item.active_version || '').replace(/^v/, '').trim();
 		const cleanV = ver.replace(/^v/, '').trim();
-		return cleanActive === cleanV || cleanActive.startsWith(`${cleanV}.`);
+		if (!cleanActive || cleanActive === 'None') return false;
+		if (cleanActive === cleanV || cleanActive.startsWith(`${cleanV}.`)) {
+			return true;
+		}
+		if (item.active_major) {
+			return item.active_major === ver || item.active_major === cleanV;
+		}
+		return false;
+	}
+
+	function isLocallyInstalled(item: RuntimeInfo, ver: string): boolean {
+		if (!item.installed_versions) return true;
+		const cleanV = ver.replace(/^v/, '').trim().toLowerCase();
+		return item.installed_versions.some((inst) => {
+			const cleanInst = inst.replace(/^v/, '').trim().toLowerCase();
+			return cleanInst === cleanV || cleanInst.startsWith(`${cleanV}.`);
+		});
 	}
 </script>
 
@@ -115,6 +129,7 @@
 							<div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
 								{#each item.available_versions || [] as ver (ver)}
 									{@const active = isCurrentVersion(item, ver)}
+									{@const installed = isLocallyInstalled(item, ver)}
 									<Button
 										variant={active ? 'default' : 'outline'}
 										size="sm"
@@ -122,6 +137,10 @@
 									>
 										{#if active}
 											<CheckIcon data-icon="inline-start" />
+										{:else if installed && item.installed_versions}
+											<span class="size-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true"></span>
+										{:else if !installed}
+											<DownloadIcon data-icon="inline-start" class="opacity-60" />
 										{/if}
 										{ver}
 									</Button>

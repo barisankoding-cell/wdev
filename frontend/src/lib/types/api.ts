@@ -36,6 +36,8 @@ export interface MountDriveInfo {
 
 export interface SystemStats {
 	wdev_version?: string;
+	os_platform?: string;
+	edition?: string;
 	hostname: string;
 	os_name: string;
 	kernel: string;
@@ -226,6 +228,7 @@ export interface RuntimeInfo {
 	active_version: string;
 	active_major: string;
 	available_versions: string[];
+	installed_versions?: string[];
 }
 
 export type SwitchersMap = Record<string, RuntimeInfo>;
@@ -241,6 +244,7 @@ export interface ToolchainStatus {
 	latest_version: string;
 	has_update: boolean;
 	install_component: string;
+	available_versions?: string[];
 }
 export interface SccacheStatsReport {
 	installed: boolean;
@@ -934,6 +938,15 @@ export interface PostgresDeleteRolePayload {
 	sudo_pass?: string;
 }
 
+export interface PHPExtensionItem {
+	name: string;
+	description?: string;
+	source: 'builtin' | 'pecl' | string;
+	zend?: boolean;
+	dll_present: boolean;
+	enabled: boolean;
+}
+
 export interface PHPConfig {
 	version: string;
 	available_versions: string[];
@@ -958,6 +971,7 @@ export interface PHPConfig {
 	pm_min_spare_servers: number;
 	pm_max_spare_servers: number;
 	pm_max_requests: number;
+	extensions?: PHPExtensionItem[];
 	restart?: boolean;
 }
 

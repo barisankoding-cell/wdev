@@ -28,11 +28,16 @@
 		inspectLoading = false,
 		inspectError = '',
 		saving = false,
+		managingPHPExt = '',
 		formError = '',
+		formId = '',
+		showActions = true,
+		restart = $bindable(true),
 		onVersionChange,
 		onSave,
 		onCancel,
-		onRefreshInspect
+		onRefreshInspect,
+		onManageExtension
 	}: {
 		mode?: 'settings' | 'inspect';
 		config: PHPConfig;
@@ -40,11 +45,16 @@
 		inspectLoading?: boolean;
 		inspectError?: string;
 		saving: boolean;
+		managingPHPExt?: string;
 		formError: string;
+		formId?: string;
+		showActions?: boolean;
+		restart?: boolean;
 		onVersionChange: (version: string) => void;
 		onSave: (payload: Record<string, unknown>) => void;
 		onCancel: () => void;
 		onRefreshInspect?: () => void;
+		onManageExtension?: (name: string, action: 'install' | 'enable' | 'disable' | 'uninstall') => void;
 	} = $props();
 
 	let version = $state('8.4');
@@ -65,9 +75,25 @@
 	let pmMinSpareStr = $state('1');
 	let pmMaxSpareStr = $state('4');
 	let pmMaxRequestsStr = $state('500');
-	let restart = $state(true);
 	let localError = $state('');
 	let extQuery = $state('');
+	let cfgExtQuery = $state('');
+	let cfgExtFilter = $state<'all' | 'enabled' | 'available' | 'pecl'>('all');
+
+	const availableExtensionsList = $derived.by(() => {
+		const list = config.extensions ?? [];
+		const q = cfgExtQuery.trim().toLowerCase();
+		return list.filter((ext) => {
+			if (cfgExtFilter === 'enabled' && !ext.enabled) return false;
+			if (cfgExtFilter === 'available' && ext.enabled) return false;
+			if (cfgExtFilter === 'pecl' && ext.source !== 'pecl') return false;
+			if (!q) return true;
+			return (
+				ext.name.toLowerCase().includes(q) ||
+				(ext.description ?? '').toLowerCase().includes(q)
+			);
+		});
+	});
 
 	$effect(() => {
 		version = config.version || '8.4';
@@ -494,7 +520,7 @@
 	}
 	return 'custom';
 })()}
-<form onsubmit={handleSubmit} class="flex flex-col gap-5">
+<form id={formId || undefined} onsubmit={handleSubmit} class="flex flex-col gap-5">
 	{#if localError || formError}
 		<Alert.Root variant="destructive">
 			<AlertCircleIcon />
@@ -753,26 +779,166 @@
 		</Field.FieldGroup>
 	</Field.FieldSet>
 
-	<Separator />
+	{#if (config.extensions?.length ?? 0) > 0 && onManageExtension}
+		<Separator />
 
-	<div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-		<Field.Field orientation="horizontal" class="w-auto">
-			<Checkbox id="php-cfg-restart" bind:checked={restart} />
-			<Field.FieldLabel for="php-cfg-restart" class="font-normal">
-				{t('modals.serviceConfig.php.testRestartLabel')}
-			</Field.FieldLabel>
-		</Field.Field>
-		<div class="flex w-full flex-col-reverse gap-2 sm:w-auto sm:flex-row sm:items-center">
-			<Button type="button" variant="outline" onclick={onCancel}>{t('common.actions.cancel')}</Button>
-			<Button type="submit" disabled={saving}>
-				{#if saving}
-					<Spinner data-icon="inline-start" />
-					{t('common.actions.saving')}
+		<Field.FieldSet>
+			<div class="flex flex-col gap-1">
+				<Field.FieldLegend variant="label">{t('modals.serviceConfig.php.extensionsLegend')}</Field.FieldLegend>
+				<p class="text-xs text-muted-foreground">{t('modals.serviceConfig.php.extensionsDesc')}</p>
+			</div>
+
+			<div class="mt-2 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+				<div class="flex flex-wrap items-center gap-1.5">
+					<Button
+						type="button"
+						size="xs"
+						variant={cfgExtFilter === 'all' ? 'default' : 'outline'}
+						onclick={() => (cfgExtFilter = 'all')}
+					>
+						{t('modals.serviceConfig.php.extFilterAll')} ({config.extensions?.length ?? 0})
+					</Button>
+					<Button
+						type="button"
+						size="xs"
+						variant={cfgExtFilter === 'enabled' ? 'default' : 'outline'}
+						onclick={() => (cfgExtFilter = 'enabled')}
+					>
+						{t('modals.serviceConfig.php.extFilterEnabled')} ({config.extensions?.filter((e) => e.enabled).length ?? 0})
+					</Button>
+					<Button
+						type="button"
+						size="xs"
+						variant={cfgExtFilter === 'available' ? 'default' : 'outline'}
+						onclick={() => (cfgExtFilter = 'available')}
+					>
+						{t('modals.serviceConfig.php.extFilterAvailable')}
+					</Button>
+					<Button
+						type="button"
+						size="xs"
+						variant={cfgExtFilter === 'pecl' ? 'default' : 'outline'}
+						onclick={() => (cfgExtFilter = 'pecl')}
+					>
+						{t('modals.serviceConfig.php.extFilterPecl')}
+					</Button>
+				</div>
+				<InputGroup.Root class="w-full sm:max-w-xs">
+					<InputGroup.Addon align="inline-start">
+						<SearchIcon />
+					</InputGroup.Addon>
+					<InputGroup.Input
+						type="search"
+						placeholder={t('modals.serviceConfig.php.extSearchPlaceholder')}
+						aria-label={t('modals.serviceConfig.php.extSearchPlaceholder')}
+						bind:value={cfgExtQuery}
+					/>
+				</InputGroup.Root>
+			</div>
+
+			<div class="mt-2 max-h-72 divide-y overflow-y-auto overscroll-contain rounded-lg border bg-background">
+				{#if availableExtensionsList.length === 0}
+					<div class="p-4 text-center text-xs text-muted-foreground">
+						{t('modals.serviceConfig.php.extEmptyMatch')}
+					</div>
 				{:else}
-					{t('modals.serviceConfig.common.saveConfigBtn')}
+					{#each availableExtensionsList as ext (ext.name)}
+						{@const busy = managingPHPExt === ext.name}
+						<div class="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+							<div class="min-w-0 flex-1">
+								<div class="flex flex-wrap items-center gap-1.5">
+									<span class="font-mono text-xs font-semibold text-foreground">{ext.name}</span>
+									<Badge variant={ext.source === 'pecl' ? 'secondary' : 'outline'} class="text-[10px]">
+										{ext.source === 'pecl' ? t('modals.serviceConfig.php.extPeclBadge') : t('modals.serviceConfig.php.extBuiltinBadge')}
+									</Badge>
+									{#if ext.enabled}
+										<StatusBadge tone="success" label={t('common.status.active')} />
+									{:else if ext.dll_present}
+										<StatusBadge tone="neutral" label={t('modals.serviceConfig.php.extDllReady')} />
+									{:else}
+										<StatusBadge tone="neutral" label={t('modals.serviceConfig.php.extNotInstalled')} />
+									{/if}
+								</div>
+								{#if ext.description}
+									<p class="mt-0.5 text-[11px] text-muted-foreground">{ext.description}</p>
+								{/if}
+							</div>
+							<div class="flex shrink-0 items-center gap-1.5">
+								{#if ext.enabled}
+									<Button
+										type="button"
+										size="xs"
+										variant="outline"
+										disabled={busy || Boolean(managingPHPExt)}
+										onclick={() => onManageExtension(ext.name, 'disable')}
+									>
+										{#if busy}
+											<Spinner data-icon="inline-start" />
+											{t('modals.serviceConfig.php.extUpdating')}
+										{:else}
+											{t('modals.serviceConfig.php.extDisableBtn')}
+										{/if}
+									</Button>
+								{:else if ext.dll_present}
+									<Button
+										type="button"
+										size="xs"
+										variant="secondary"
+										disabled={busy || Boolean(managingPHPExt)}
+										onclick={() => onManageExtension(ext.name, 'enable')}
+									>
+										{#if busy}
+											<Spinner data-icon="inline-start" />
+											{t('modals.serviceConfig.php.extUpdating')}
+										{:else}
+											{t('modals.serviceConfig.php.extEnableBtn')}
+										{/if}
+									</Button>
+								{:else}
+									<Button
+										type="button"
+										size="xs"
+										disabled={busy || Boolean(managingPHPExt)}
+										onclick={() => onManageExtension(ext.name, 'install')}
+									>
+										{#if busy}
+											<Spinner data-icon="inline-start" />
+											{t('modals.serviceConfig.php.extInstalling')}
+										{:else}
+											{t('modals.serviceConfig.php.extInstallEnableBtn')}
+										{/if}
+									</Button>
+								{/if}
+							</div>
+						</div>
+					{/each}
 				{/if}
-			</Button>
+			</div>
+		</Field.FieldSet>
+	{/if}
+
+	{#if showActions}
+		<Separator />
+
+		<div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+			<Field.Field orientation="horizontal" class="w-auto">
+				<Checkbox id="php-cfg-restart" bind:checked={restart} />
+				<Field.FieldLabel for="php-cfg-restart" class="font-normal">
+					{t('modals.serviceConfig.php.testRestartLabel')}
+				</Field.FieldLabel>
+			</Field.Field>
+			<div class="flex w-full flex-col-reverse gap-2 sm:w-auto sm:flex-row sm:items-center">
+				<Button type="button" variant="outline" onclick={onCancel}>{t('common.actions.cancel')}</Button>
+				<Button type="submit" disabled={saving}>
+					{#if saving}
+						<Spinner data-icon="inline-start" />
+						{t('common.actions.saving')}
+					{:else}
+						{t('modals.serviceConfig.common.saveConfigBtn')}
+					{/if}
+				</Button>
+			</div>
 		</div>
-	</div>
+	{/if}
 </form>
 {/if}

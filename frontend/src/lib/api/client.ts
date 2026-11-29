@@ -236,6 +236,16 @@ export const api = {
 			method: 'POST',
 			body: JSON.stringify(payload)
 		}),
+	managePHPExtension: (payload: {
+		version: string;
+		name: string;
+		action: 'install' | 'enable' | 'disable' | 'uninstall';
+		restart?: boolean;
+	}) =>
+		apiFetch<SudoOrConfigResponse<PHPConfig>>('/api/service-config/php-fpm/extension', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		}),
 
 	// Sites & Managed Apps
 	listSites: () => apiFetch<SiteRecord[]>('/api/sites'),

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -430,15 +431,15 @@ func (m *Manager) RegisterTokenProfile(opts TokenProfileOptions) (*ProfileInfo, 
 		autoStart = *opts.AutoStart
 	}
 	if autoStart {
-		if err := m.EnsureSystemdTemplate(); err != nil {
+		if err := m.ensureRunnerTemplate(); err != nil {
 			return nil, err
 		}
 		unit := profileServiceUnit(name)
-		if out, err := m.runPrivileged("systemctl", "enable", "--now", unit); err != nil {
+		if out, err := m.controlServiceUnit(name, unit, "enable-now"); err != nil {
 			return nil, fmt.Errorf("profil tersimpan, namun gagal mengaktifkan service %s: %w (%s)", unit, err, out)
 		}
 		// Restart memastikan token baru dimuat jika profil diperbarui
-		_, _ = m.runPrivileged("systemctl", "restart", unit)
+		_, _ = m.controlServiceUnit(name, unit, "restart")
 	}
 
 	st := m.GetStatus()
@@ -669,14 +670,14 @@ func (m *Manager) RegisterCertProfile(opts CertProfileOptions) (*ProfileInfo, er
 		autoStart = *opts.AutoStart
 	}
 	if autoStart && info.HasCredentials {
-		if err := m.EnsureSystemdTemplate(); err != nil {
+		if err := m.ensureRunnerTemplate(); err != nil {
 			return nil, err
 		}
 		unit := profileServiceUnit(name)
-		if out, err := m.runPrivileged("systemctl", "enable", "--now", unit); err != nil {
+		if out, err := m.controlServiceUnit(name, unit, "enable-now"); err != nil {
 			return nil, fmt.Errorf("profil tersimpan, namun gagal menjalankan service %s: %w (%s)", unit, err, out)
 		}
-		_, _ = m.runPrivileged("systemctl", "restart", unit)
+		_, _ = m.controlServiceUnit(name, unit, "restart")
 	}
 
 	st := m.GetStatus()
@@ -918,19 +919,19 @@ func (m *Manager) ControlProfile(profile, action string) error {
 		if err := m.writeProfileRunnerFiles(info); err != nil {
 			return err
 		}
-		if err := m.EnsureSystemdTemplate(); err != nil {
+		if err := m.ensureRunnerTemplate(); err != nil {
 			return err
 		}
 	}
 
 	unit := profileServiceUnit(name)
-	if out, err := m.runPrivileged("systemctl", act, unit); err != nil {
+	if out, err := m.controlServiceUnit(name, unit, act); err != nil {
 		return fmt.Errorf("gagal %s %s: %w (%s)", act, unit, err, out)
 	}
 	return nil
 }
 
-// GetProfileLogs mengembalikan log journald terakhir untuk unit `cloudflared@<profile>.service`.
+// GetProfileLogs mengembalikan log layanan profil Cloudflare Tunnel.
 func (m *Manager) GetProfileLogs(profile string, lines int) (string, error) {
 	name := normalizeCFProfile(profile)
 	if err := validateCFProfile(name); err != nil {
@@ -938,6 +939,9 @@ func (m *Manager) GetProfileLogs(profile string, lines int) (string, error) {
 	}
 	if lines <= 0 || lines > 200 {
 		lines = 50
+	}
+	if m.getProfileLogsFn != nil {
+		return m.getProfileLogsFn(name, lines)
 	}
 	unit := profileServiceUnit(name)
 	out, err := m.runPrivileged("journalctl", "-u", unit, "-n", fmt.Sprintf("%d", lines), "--no-pager")
@@ -972,7 +976,7 @@ func (m *Manager) DeleteProfileWithOptions(profile string, opts DeleteProfileOpt
 	}
 
 	unit := profileServiceUnit(name)
-	_, _ = m.runPrivileged("systemctl", "disable", "--now", unit)
+	_, _ = m.controlServiceUnit(name, unit, "disable-now")
 
 	res := &DeleteProfileResult{Status: "deleted"}
 
@@ -1211,9 +1215,15 @@ func defaultStartLoginCmd(ctx context.Context, homeDir, binPath string) (io.Read
 		if strings.HasPrefix(e, "HOME=") || strings.HasPrefix(e, "TUNNEL_ORIGIN_CERT=") {
 			continue
 		}
+		if runtime.GOOS == "windows" && strings.HasPrefix(strings.ToUpper(e), "USERPROFILE=") {
+			continue
+		}
 		env = append(env, e)
 	}
 	env = append(env, "HOME="+homeDir)
+	if runtime.GOOS == "windows" {
+		env = append(env, "USERPROFILE="+homeDir)
+	}
 	cmd.Env = env
 
 	pr, pw := io.Pipe()

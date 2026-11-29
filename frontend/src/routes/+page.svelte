@@ -730,32 +730,34 @@
 					{@const busy = Boolean(servicePending[svc.name])}
 					<Card.Root class="flex flex-col justify-between">
 						<Card.Header>
-							<div class="flex flex-wrap items-start justify-between gap-2">
-								<div class="min-w-0">
+							<div class="flex items-start justify-between gap-3">
+								<div class="min-w-0 flex-1">
 									<Card.Title class="truncate text-base">{svc.display_name}</Card.Title>
 									<Card.Description>
 										{localizeServiceCategory(svc.category)}{svc.port ? ` · ${svc.port}` : ''}
 									</Card.Description>
 								</div>
-								{#if !svc.installed}
-									<StatusBadge tone="neutral" label={t('common.status.notInstalled')} />
-								{:else if svc.has_update}
-									<StatusBadge tone="warning" label={t('common.status.updateAvailable')} />
-								{:else if svc.is_remote}
-									<StatusBadge
-										tone={svc.active ? 'success' : 'destructive'}
-										label={svc.active ? t('dashboard.services.onlineEdge') : t('common.status.offline')}
-									/>
-								{:else}
-									<StatusBadge
-										tone={svc.active ? 'success' : svc.starting ? 'info' : 'neutral'}
-										label={svc.active
-											? t('common.status.active')
-											: svc.starting
-												? t('common.status.starting')
-												: t('common.status.inactive')}
-									/>
-								{/if}
+								<div class="shrink-0">
+									{#if !svc.installed}
+										<StatusBadge tone="neutral" label={t('common.status.notInstalled')} />
+									{:else if svc.has_update}
+										<StatusBadge tone="warning" label={t('common.status.updateAvailable')} />
+									{:else if svc.is_remote}
+										<StatusBadge
+											tone={svc.active ? 'success' : 'destructive'}
+											label={svc.active ? t('dashboard.services.onlineEdge') : t('common.status.offline')}
+										/>
+									{:else}
+										<StatusBadge
+											tone={svc.active ? 'success' : svc.starting ? 'info' : 'neutral'}
+											label={svc.active
+												? t('common.status.active')
+												: svc.starting
+													? t('common.status.starting')
+													: t('common.status.inactive')}
+										/>
+									{/if}
+								</div>
 							</div>
 						</Card.Header>
 

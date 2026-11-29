@@ -1155,7 +1155,11 @@
 												{t('webstack.createModal.defaultDriveBtn')}
 											</Button>
 											{#each detectedDrives as drv (drv.path)}
-												{@const active = rootPath.trim() === drv.path || rootPath.trim().startsWith(drv.path + '/')}
+												{@const cleanDrv = drv.path.replace(/[\\/]+$/, '')}
+												{@const active =
+													rootPath.trim() === drv.path ||
+													rootPath.trim().startsWith(`${cleanDrv}/`) ||
+													rootPath.trim().startsWith(`${cleanDrv}\\`)}
 												<Button
 													type="button"
 													size="xs"
@@ -1163,7 +1167,16 @@
 													class="h-8 max-w-full text-xs sm:h-7"
 													onclick={() => {
 														selectedDriveRoot = drv.path;
-														rootPath = effectiveDomain ? `${drv.path}/${effectiveDomain}` : drv.path;
+														if (!effectiveDomain) {
+															rootPath = drv.path;
+														} else {
+															const sep = drv.path.includes('\\') ? '\\' : '/';
+															const base =
+																drv.path.endsWith('\\') || drv.path.endsWith('/')
+																	? drv.path.slice(0, -1)
+																	: drv.path;
+															rootPath = `${base}${sep}${effectiveDomain}`;
+														}
 													}}
 												>
 													<HardDriveIcon data-icon="inline-start" />

@@ -1,0 +1,1380 @@
+//go:build windows
+
+package windev
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"wdev/internal/config"
+)
+
+// ToolchainStatus matches frontend ToolchainStatus schema.
+type ToolchainStatus struct {
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Category          string   `json:"category"`
+	Description       string   `json:"description"`
+	Installed         bool     `json:"installed"`
+	InstalledVersion  string   `json:"installed_version"`
+	ExtraInfo         string   `json:"extra_info,omitempty"`
+	LatestVersion     string   `json:"latest_version"`
+	HasUpdate         bool     `json:"has_update"`
+	InstallComponent  string   `json:"install_component"`
+	AvailableVersions []string `json:"available_versions,omitempty"`
+}
+
+// SetupComponentStatus matches frontend SetupComponentStatus schema.
+type SetupComponentStatus struct {
+	Component string `json:"component"`
+	Installed bool   `json:"installed"`
+	Version   string `json:"version,omitempty"`
+}
+
+type LogCallback func(string)
+
+var latestCache struct {
+	mu      sync.Mutex
+	fetched time.Time
+	vers    map[string]string
+}
+
+var semverRe = regexp.MustCompile(`(\d+\.\d+(?:\.\d+)?)`)
+
+func extractVersionNumber(raw string) string {
+	m := semverRe.FindString(raw)
+	return m
+}
+
+func compareVersions(a, b string) int {
+	pa := strings.Split(extractVersionNumber(a), ".")
+	pb := strings.Split(extractVersionNumber(b), ".")
+	maxLen := len(pa)
+	if len(pb) > maxLen {
+		maxLen = len(pb)
+	}
+	for i := 0; i < maxLen; i++ {
+		var va, vb int
+		if i < len(pa) {
+			_, _ = fmt.Sscanf(pa[i], "%d", &va)
+		}
+		if i < len(pb) {
+			_, _ = fmt.Sscanf(pb[i], "%d", &vb)
+		}
+		if va < vb {
+			return -1
+		}
+		if va > vb {
+			return 1
+		}
+	}
+	return 0
+}
+
+func hasNewerVersion(installed, latest string) bool {
+	if strings.TrimSpace(installed) == "" || strings.TrimSpace(latest) == "" {
+		return false
+	}
+	return compareVersions(installed, latest) < 0
+}
+
+func (e *Engine) fetchLatestVersions(ctx context.Context, force bool) map[string]string {
+	latestCache.mu.Lock()
+	if !force && latestCache.vers != nil && time.Since(latestCache.fetched) < 15*time.Minute {
+		cp := make(map[string]string, len(latestCache.vers))
+		for k, v := range latestCache.vers {
+			cp[k] = v
+		}
+		latestCache.mu.Unlock()
+		return cp
+	}
+	latestCache.mu.Unlock()
+
+	res := make(map[string]string)
+	var mu sync.Mutex
+	set := func(k, v string) {
+		if v == "" {
+			return
+		}
+		mu.Lock()
+		res[k] = v
+		mu.Unlock()
+	}
+
+	client := &http.Client{Timeout: 6 * time.Second}
+	fetchJSON := func(url string, dst any) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("User-Agent", "wdev-win")
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return fmt.Errorf("HTTP %d", resp.StatusCode)
+		}
+		return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(dst)
+	}
+
+	var wg sync.WaitGroup
+	goFetch := func(fn func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn()
+		}()
+	}
+
+	goFetch(func() {
+		var list []struct {
+			Version string `json:"version"`
+			Stable  bool   `json:"stable"`
+		}
+		if fetchJSON("https://go.dev/dl/?mode=json&include=all", &list) == nil {
+			for _, item := range list {
+				raw := strings.TrimPrefix(item.Version, "go")
+				if strings.Contains(raw, "rc") || strings.Contains(raw, "beta") {
+					continue
+				}
+				if item.Stable {
+					resMuSet(&mu, res, "go", raw)
+				}
+				if mm := majorMinorOrNone(raw); mm != "" && mm != "None" {
+					key := "go:" + mm
+					mu.Lock()
+					if _, exists := res[key]; !exists {
+						res[key] = raw
+					}
+					mu.Unlock()
+				}
+			}
+			// Fallback overall Go version if no entry had Stable=true
+			mu.Lock()
+			if res["go"] == "" && len(list) > 0 {
+				for _, item := range list {
+					raw := strings.TrimPrefix(item.Version, "go")
+					if !strings.Contains(raw, "rc") && !strings.Contains(raw, "beta") {
+						res["go"] = raw
+						break
+					}
+				}
+			}
+			mu.Unlock()
+		}
+	})
+
+	goFetch(func() {
+		var list []struct {
+			Version string `json:"version"`
+			LTS     any    `json:"lts"`
+		}
+		if fetchJSON("https://nodejs.org/dist/index.json", &list) == nil {
+			for _, item := range list {
+				raw := strings.TrimPrefix(item.Version, "v")
+				if maj := majorPartOrNone(raw); maj != "" && maj != "None" {
+					key := "node:" + maj
+					mu.Lock()
+					if _, exists := res[key]; !exists {
+						res[key] = raw
+					}
+					mu.Unlock()
+				}
+				if s, ok := item.LTS.(string); ok && s != "" {
+					mu.Lock()
+					if _, exists := res["node"]; !exists {
+						res["node"] = raw
+					}
+					mu.Unlock()
+				}
+			}
+		}
+	})
+
+	goFetch(func() {
+		var releases map[string]struct {
+			Version string `json:"version"`
+		}
+		if fetchJSON("https://windows.php.net/downloads/releases/releases.json", &releases) == nil {
+			bestPHP := ""
+			for branch, info := range releases {
+				if info.Version == "" || !isVersionDirName(branch) {
+					continue
+				}
+				set("php:"+branch, info.Version)
+				if bestPHP == "" || compareVersions(info.Version, bestPHP) > 0 {
+					bestPHP = info.Version
+				}
+			}
+			set("php", bestPHP)
+		}
+	})
+
+	goFetch(func() {
+		if tag := fetchGitHubLatestTagRedirect(ctx, client, "cloudflare/cloudflared"); tag != "" {
+			set("cloudflared", strings.TrimPrefix(tag, "v"))
+		}
+	})
+
+	goFetch(func() {
+		if tag := fetchGitHubLatestTagRedirect(ctx, client, "FiloSottile/mkcert"); tag != "" {
+			set("mkcert", strings.TrimPrefix(tag, "v"))
+		}
+	})
+
+	goFetch(func() {
+		if tag := fetchGitHubLatestTagRedirect(ctx, client, "oven-sh/bun"); tag != "" {
+			set("bun", strings.TrimPrefix(tag, "bun-v"))
+		}
+	})
+
+	goFetch(func() {
+		if tag := fetchGitHubLatestTagRedirect(ctx, client, "redis-windows/redis-windows"); tag != "" {
+			set("redis", strings.TrimPrefix(tag, "v"))
+		}
+	})
+
+	goFetch(func() {
+		if ver := fetchNginxLatestWindows(ctx, client); ver != "" {
+			set("nginx", ver)
+			return
+		}
+		var tags []struct {
+			Name string `json:"name"`
+		}
+		if fetchJSON("https://api.github.com/repos/nginx/nginx/tags?per_page=5", &tags) == nil {
+			for _, t := range tags {
+				if strings.HasPrefix(t.Name, "release-") {
+					set("nginx", strings.TrimPrefix(t.Name, "release-"))
+					break
+				}
+			}
+		}
+	})
+
+	wg.Wait()
+
+	if len(res) > 0 {
+		latestCache.mu.Lock()
+		latestCache.fetched = time.Now()
+		latestCache.vers = res
+		latestCache.mu.Unlock()
+	}
+	return res
+}
+
+// GetToolchainStatuses probes installed developer toolchains on Windows.
+func (e *Engine) GetToolchainStatuses(forceRefresh bool) []ToolchainStatus {
+	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+	defer cancel()
+
+	var latest map[string]string
+	if forceRefresh {
+		latest = e.fetchLatestVersions(ctx, true)
+	} else {
+		latestCache.mu.Lock()
+		if latestCache.vers != nil {
+			latest = latestCache.vers
+		}
+		latestCache.mu.Unlock()
+		if latest == nil {
+			latest = e.fetchLatestVersions(ctx, false)
+		}
+	}
+
+	probe := func(bin string, args ...string) string {
+		if bin == "" {
+			return ""
+		}
+		out, err := e.runCanonicalCmd(bin, args...)
+		if err != nil && out == "" {
+			return ""
+		}
+		return extractVersionNumber(out)
+	}
+
+	goVer := e.ActiveGoVersion()
+	if goVer == "" {
+		goVer = probe(e.paths.FindTool("go"), "version")
+	}
+	nodeVer := e.ActiveNodeVersion()
+	if nodeVer == "" {
+		nodeVer = probe(e.paths.FindTool("node"), "-v")
+	}
+	phpVer := probe(e.paths.FindTool("php"), "-v")
+	if phpVer == "" {
+		phpVer = e.ActivePHPVersion()
+	}
+	composerVer := probe(e.paths.FindTool("composer"), "--version")
+	rustVer := probe(e.paths.FindTool("rustc"), "--version")
+	javaVer := e.ActiveJavaVersion()
+	if javaVer == "" {
+		javaVer = probe(e.paths.FindTool("java"), "-version")
+	}
+	bunVer := probe(e.paths.FindTool("bun"), "--version")
+	flutterVer := probe(e.paths.FindTool("flutter"), "--version")
+	adbVer := probe(e.paths.FindTool("adb"), "--version")
+	nginxVer := e.probeNginxVersion()
+	mkcertVer := probe(e.paths.FindTool("mkcert"), "-version")
+	pgVer := e.ActivePostgresVersion()
+	redisVer := e.probeRedisVersion()
+	cfVer := probe(e.paths.FindTool("cloudflared"), "--version")
+
+	goLatest := resolveLatestForInstalled(latest, "go", goVer, true)
+	nodeLatest := resolveLatestForInstalled(latest, "node", nodeVer, false)
+	phpLatest := resolveLatestForInstalled(latest, "php", phpVer, true)
+
+	goDefaults := append([]string{}, defaultGoVersions...)
+	if mm := majorMinorOrNone(latest["go"]); mm != "" && mm != "None" {
+		goDefaults = append([]string{mm}, goDefaults...)
+	}
+	nodeDefaults := append([]string{}, defaultNodeVersions...)
+	if maj := majorPartOrNone(latest["node"]); maj != "" && maj != "None" {
+		nodeDefaults = append([]string{maj}, nodeDefaults...)
+	}
+
+	items := []ToolchainStatus{
+		{ID: "go", Name: "Go (Golang)", Category: "language", Description: "Compiler & toolchain Go", Installed: goVer != "", InstalledVersion: goVer, LatestVersion: goLatest, HasUpdate: hasNewerVersion(goVer, goLatest), InstallComponent: "go", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("go"), goDefaults...)},
+		{ID: "node", Name: "Node.js", Category: "runtime", Description: "Runtime JavaScript & npm/corepack", Installed: nodeVer != "", InstalledVersion: nodeVer, LatestVersion: nodeLatest, HasUpdate: hasNewerVersion(nodeVer, nodeLatest), InstallComponent: "node", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("node"), nodeDefaults...)},
+		{ID: "php", Name: "PHP + FastCGI", Category: "runtime", Description: "PHP NTS Windows + php-cgi.exe", Installed: phpVer != "", InstalledVersion: phpVer, LatestVersion: phpLatest, HasUpdate: hasNewerVersion(phpVer, phpLatest), InstallComponent: "php", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("php"), defaultPHPVersions...)},
+		{ID: "composer", Name: "Composer", Category: "package", Description: "Dependency manager PHP", Installed: composerVer != "", InstalledVersion: composerVer, InstallComponent: "composer"},
+		{ID: "rust", Name: "Rust (rustup & cargo)", Category: "language", Description: "Toolchain Rust & Cargo", Installed: rustVer != "", InstalledVersion: rustVer, InstallComponent: "rust"},
+		{ID: "java", Name: "OpenJDK (Temurin)", Category: "runtime", Description: "JDK & runtime Java", Installed: javaVer != "", InstalledVersion: javaVer, InstallComponent: "java", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("java"), defaultJavaVersions...)},
+		{ID: "bun", Name: "Bun", Category: "runtime", Description: "All-in-one JS/TS runtime", Installed: bunVer != "", InstalledVersion: bunVer, LatestVersion: latest["bun"], HasUpdate: hasNewerVersion(bunVer, latest["bun"]), InstallComponent: "bun"},
+		{ID: "flutter", Name: "Flutter SDK", Category: "mobile", Description: "Framework UI lintas platform", Installed: flutterVer != "", InstalledVersion: flutterVer, InstallComponent: "flutter"},
+		{ID: "android-sdk", Name: "Android SDK", Category: "mobile", Description: "Android cmdline-tools & adb", Installed: adbVer != "" || dirExists(filepath.Join(e.paths.ToolsDir, "android-sdk")), InstalledVersion: adbVer, InstallComponent: "android-sdk"},
+		{ID: "nginx", Name: "Nginx", Category: "web", Description: "Reverse proxy & VHost lokal", Installed: nginxVer != "", InstalledVersion: nginxVer, LatestVersion: latest["nginx"], HasUpdate: hasNewerVersion(nginxVer, latest["nginx"]), InstallComponent: "nginx"},
+		{ID: "mkcert", Name: "mkcert (Local SSL)", Category: "web", Description: "Sertifikat HTTPS lokal tepercaya", Installed: mkcertVer != "", InstalledVersion: mkcertVer, LatestVersion: latest["mkcert"], HasUpdate: hasNewerVersion(mkcertVer, latest["mkcert"]), InstallComponent: "mkcert"},
+		{ID: "postgres", Name: "PostgreSQL", Category: "database", Description: "Database relasional terkelola (pg_ctl.exe)", Installed: pgVer != "", InstalledVersion: pgVer, InstallComponent: "postgres", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("postgres"), defaultPostgresVersions...)},
+		{ID: "redis", Name: "Redis", Category: "database", Description: "In-memory cache & key-value store", Installed: redisVer != "", InstalledVersion: redisVer, LatestVersion: latest["redis"], HasUpdate: hasNewerVersion(redisVer, latest["redis"]), InstallComponent: "redis"},
+		{ID: "cloudflared", Name: "Cloudflare Tunnel", Category: "network", Description: "Expose VHost lokal ke publik", Installed: cfVer != "", InstalledVersion: cfVer, LatestVersion: latest["cloudflared"], HasUpdate: hasNewerVersion(cfVer, latest["cloudflared"]), InstallComponent: "cloudflared"},
+	}
+	return items
+}
+
+// GetComponentStatuses returns component status map for the /setup page.
+func (e *Engine) GetComponentStatuses() map[string]SetupComponentStatus {
+	res := make(map[string]SetupComponentStatus)
+	for _, tc := range e.GetToolchainStatuses(false) {
+		st := SetupComponentStatus{
+			Component: tc.InstallComponent,
+			Installed: tc.Installed,
+			Version:   tc.InstalledVersion,
+		}
+		res[tc.InstallComponent] = st
+		switch tc.InstallComponent {
+		case "mkcert":
+			res["ssl"] = SetupComponentStatus{Component: "ssl", Installed: tc.Installed, Version: tc.InstalledVersion}
+		case "android-sdk":
+			res["android"] = SetupComponentStatus{Component: "android", Installed: tc.Installed, Version: tc.InstalledVersion}
+		case "cloudflared":
+			res["cloudflare"] = SetupComponentStatus{Component: "cloudflare", Installed: tc.Installed, Version: tc.InstalledVersion}
+		}
+	}
+	return res
+}
+
+// InstallComponent installs a developer toolchain, webstack binary, or preset on Windows.
+func (e *Engine) InstallComponent(ctx context.Context, cb LogCallback, component, ver string) error {
+	if cb == nil {
+		cb = func(string) {}
+	}
+	if err := e.paths.EnsureBaseDirs(); err != nil {
+		return err
+	}
+	comp := strings.ToLower(strings.TrimSpace(component))
+	ver = strings.TrimSpace(ver)
+
+	switch comp {
+	case "go", "golang":
+		return e.installGo(ctx, cb, ver)
+	case "node", "nodejs":
+		return e.installNode(ctx, cb, ver)
+	case "php":
+		return e.installPHP(ctx, cb, ver)
+	case "composer":
+		return e.installComposer(ctx, cb)
+	case "java", "openjdk":
+		return e.installJava(ctx, cb, ver)
+	case "bun":
+		return e.installBun(ctx, cb)
+	case "rust":
+		return e.installRust(ctx, cb)
+	case "flutter":
+		return e.installFlutter(ctx, cb)
+	case "android-sdk", "android":
+		return e.installAndroidSDK(ctx, cb)
+	case "nginx":
+		return e.installNginx(ctx, cb, ver)
+	case "mkcert", "ssl":
+		return e.installMkcert(ctx, cb)
+	case "cloudflared", "cloudflare":
+		return e.installCloudflared(ctx, cb)
+	case "postgres", "postgresql":
+		return e.installPostgres(ctx, cb, ver)
+	case "redis":
+		return e.installRedis(ctx, cb)
+	case "audit":
+		cb("=== AUDIT TOOLCHAIN, COMPILER & SDK DI LUAR WDEV ===")
+		e.AuditToolchain(ctx, cb)
+		return nil
+	case "audit-fix":
+		return e.AuditAndRepairToolchain(ctx, cb)
+	case "php-stack", "webstack":
+		for _, fn := range []func() error{
+			func() error { return e.installNginx(ctx, cb, "") },
+			func() error { return e.installPHP(ctx, cb, ver) },
+			func() error { return e.installComposer(ctx, cb) },
+			func() error { return e.installMkcert(ctx, cb) },
+		} {
+			if err := fn(); err != nil {
+				return err
+			}
+		}
+		_, _ = SyncUserEnv(e.paths)
+		return nil
+	case "full-dev":
+		for _, fn := range []func() error{
+			func() error { return e.installNginx(ctx, cb, "") },
+			func() error { return e.installPHP(ctx, cb, "") },
+			func() error { return e.installComposer(ctx, cb) },
+			func() error { return e.installNode(ctx, cb, "") },
+			func() error { return e.installGo(ctx, cb, "") },
+			func() error { return e.installPostgres(ctx, cb, "") },
+			func() error { return e.installRedis(ctx, cb) },
+			func() error { return e.installMkcert(ctx, cb) },
+			func() error { return e.installCloudflared(ctx, cb) },
+		} {
+			if err := fn(); err != nil {
+				return err
+			}
+		}
+		_, _ = SyncUserEnv(e.paths)
+		return nil
+	default:
+		return fmt.Errorf("komponen tidak didukung di Windows Dev Edition: %s", component)
+	}
+}
+
+func (e *Engine) installGo(ctx context.Context, cb LogCallback, ver string) error {
+	cb("==> Mengunduh & memasang Go...")
+	ver = strings.TrimPrefix(strings.TrimSpace(ver), "go")
+	if ver == "" {
+		vers := e.fetchLatestVersions(ctx, false)
+		ver = vers["go"]
+	}
+	if ver == "" {
+		ver = "1.24.0"
+	}
+	// Resolve partial major.minor (e.g. "1.23" or "1.24") to latest exact release from go.dev
+	if strings.Count(ver, ".") <= 1 {
+		var list []struct {
+			Version string `json:"version"`
+		}
+		if err := fetchJSONURL(ctx, "https://go.dev/dl/?mode=json&include=all", &list); err == nil {
+			prefix := "go" + ver + "."
+			for _, item := range list {
+				if strings.HasPrefix(item.Version, prefix) && !strings.Contains(item.Version, "rc") && !strings.Contains(item.Version, "beta") {
+					ver = strings.TrimPrefix(item.Version, "go")
+					break
+				}
+			}
+		}
+	}
+	arch := "amd64"
+	if runtime.GOARCH == "arm64" {
+		arch = "arm64"
+	}
+	url := fmt.Sprintf("https://go.dev/dl/go%s.windows-%s.zip", ver, arch)
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-go-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+
+	cb("  Mengunduh " + url)
+	if err := downloadFile(ctx, url, tmpZip); err != nil {
+		return err
+	}
+
+	tmpExtract := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-go-ext-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(tmpExtract)
+	if err := extractZip(tmpZip, tmpExtract); err != nil {
+		return err
+	}
+
+	// Migrate or clean legacy single-version layout directly under tools/go before placing tools/go/<ver>
+	goBase := filepath.Join(e.paths.ToolsDir, "go")
+	if fileExists(filepath.Join(goBase, "bin", "go.exe")) {
+		legacyVer := ""
+		if rawVer, err := os.ReadFile(filepath.Join(goBase, "VERSION")); err == nil {
+			legacyVer = extractVersionNumber(strings.SplitN(string(rawVer), "\n", 2)[0])
+		}
+		if legacyVer != "" && !strings.EqualFold(legacyVer, ver) {
+			legacyDst := filepath.Join(goBase, legacyVer)
+			if !dirExists(legacyDst) && os.MkdirAll(legacyDst, 0755) == nil {
+				if entries, err := os.ReadDir(goBase); err == nil {
+					for _, ent := range entries {
+						name := ent.Name()
+						if strings.EqualFold(name, "current") || (ent.IsDir() && isVersionDirName(name)) {
+							continue
+						}
+						_ = os.Rename(filepath.Join(goBase, name), filepath.Join(legacyDst, name))
+					}
+				}
+			}
+		}
+		for _, legacy := range []string{"bin", "src", "pkg", "lib", "api", "doc", "misc", "test", "VERSION", "LICENSE", "README.md", "go.env", "CONTRIBUTING.md", "PATENTS", "SECURITY.md", "codereview.cfg"} {
+			_ = os.RemoveAll(filepath.Join(goBase, legacy))
+		}
+	}
+
+	dst := filepath.Join(goBase, ver)
+	_ = os.RemoveAll(dst)
+	if err := moveDir(filepath.Join(tmpExtract, "go"), dst); err != nil {
+		return err
+	}
+	if err := CreateJunction(filepath.Join(goBase, "current"), dst); err != nil {
+		return err
+	}
+	_, _ = SyncUserEnv(e.paths)
+	cb("✓ Go " + ver + " berhasil dipasang & diaktifkan di " + dst)
+	return nil
+}
+
+func (e *Engine) installNode(ctx context.Context, cb LogCallback, ver string) error {
+	cb("==> Mengunduh & memasang Node.js...")
+	if ver == "" {
+		vers := e.fetchLatestVersions(ctx, false)
+		ver = vers["node"]
+	}
+	if ver == "" {
+		ver = "22.14.0"
+	}
+	ver = strings.TrimPrefix(ver, "v")
+	// If only major like "22" was passed, resolve latest in that major from nodejs.org
+	if !strings.Contains(ver, ".") {
+		var list []struct {
+			Version string `json:"version"`
+		}
+		if err := fetchJSONURL(ctx, "https://nodejs.org/dist/index.json", &list); err == nil {
+			prefix := "v" + ver + "."
+			for _, item := range list {
+				if strings.HasPrefix(item.Version, prefix) {
+					ver = strings.TrimPrefix(item.Version, "v")
+					break
+				}
+			}
+		}
+	}
+	arch := "x64"
+	if runtime.GOARCH == "arm64" {
+		arch = "arm64"
+	}
+	folderName := fmt.Sprintf("node-v%s-win-%s", ver, arch)
+	url := fmt.Sprintf("https://nodejs.org/dist/v%s/%s.zip", ver, folderName)
+
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-node-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+	cb("  Mengunduh " + url)
+	if err := downloadFile(ctx, url, tmpZip); err != nil {
+		return err
+	}
+
+	tmpExtract := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-node-ext-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(tmpExtract)
+	if err := extractZip(tmpZip, tmpExtract); err != nil {
+		return err
+	}
+
+	dst := filepath.Join(e.paths.ToolsDir, "node", "v"+ver)
+	_ = os.RemoveAll(dst)
+	if err := moveDir(filepath.Join(tmpExtract, folderName), dst); err != nil {
+		return err
+	}
+	if err := CreateJunction(filepath.Join(e.paths.ToolsDir, "node", "current"), dst); err != nil {
+		return err
+	}
+	_, _ = SyncUserEnv(e.paths)
+	cb("✓ Node.js v" + ver + " berhasil dipasang & diaktifkan")
+	return nil
+}
+
+func (e *Engine) installPHP(ctx context.Context, cb LogCallback, ver string) error {
+	cb("==> Mengunduh & memasang PHP Windows (NTS)...")
+	reqVer := strings.TrimSpace(ver)
+	if reqVer == "" {
+		reqVer = "8.4"
+	}
+
+	// Fetch releases metadata from windows.php.net
+	var releases map[string]struct {
+		Version string `json:"version"`
+		NTSVS17 struct {
+			Zip struct {
+				Path string `json:"path"`
+			} `json:"zip"`
+		} `json:"nts-vs17-x64"`
+		NTSVS16 struct {
+			Zip struct {
+				Path string `json:"path"`
+			} `json:"zip"`
+		} `json:"nts-vs16-x64"`
+	}
+	zipRelPath := ""
+	resolvedVer := reqVer
+	if err := fetchJSONURL(ctx, "https://windows.php.net/downloads/releases/releases.json", &releases); err == nil {
+		if info, ok := releases[reqVer]; ok {
+			if info.Version != "" {
+				resolvedVer = info.Version
+			}
+			if info.NTSVS17.Zip.Path != "" {
+				zipRelPath = info.NTSVS17.Zip.Path
+			} else if info.NTSVS16.Zip.Path != "" {
+				zipRelPath = info.NTSVS16.Zip.Path
+			}
+		}
+	}
+	if zipRelPath == "" {
+		return fmt.Errorf("paket PHP NTS x64 untuk versi %s tidak ditemukan di windows.php.net", reqVer)
+	}
+
+	url := "https://windows.php.net/downloads/releases/" + strings.TrimPrefix(zipRelPath, "/")
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-php-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+	cb("  Mengunduh " + url)
+	if err := downloadFile(ctx, url, tmpZip); err != nil {
+		return err
+	}
+
+	majorMinor := reqVer
+	if parts := strings.Split(resolvedVer, "."); len(parts) >= 2 {
+		majorMinor = parts[0] + "." + parts[1]
+	}
+	dst := filepath.Join(e.paths.ToolsDir, "php", majorMinor)
+	_ = os.RemoveAll(dst)
+	if err := extractZip(tmpZip, dst); err != nil {
+		return err
+	}
+
+	// Configure php.ini from php.ini-development
+	iniPath := filepath.Join(dst, "php.ini")
+	devIni := filepath.Join(dst, "php.ini-development")
+	if !fileExists(iniPath) && fileExists(devIni) {
+		if data, err := os.ReadFile(devIni); err == nil {
+			txt := string(data)
+			txt += "\n; Managed by wdev-win\nextension_dir = \"ext\"\n"
+			for _, ext := range []string{"curl", "fileinfo", "gd", "intl", "mbstring", "mysqli", "openssl", "pdo_mysql", "pdo_pgsql", "pgsql", "sqlite3", "zip"} {
+				txt += "extension=" + ext + "\n"
+			}
+			rootCA := filepath.Join(e.paths.CARootDir, "rootCA.pem")
+			if fileExists(rootCA) {
+				caSlash := filepath.ToSlash(rootCA)
+				txt += fmt.Sprintf("curl.cainfo = \"%s\"\nopenssl.cafile = \"%s\"\n", caSlash, caSlash)
+			}
+			_ = os.WriteFile(iniPath, []byte(txt), 0644)
+		}
+	}
+
+	if err := CreateJunction(filepath.Join(e.paths.ToolsDir, "php", "current"), dst); err != nil {
+		return err
+	}
+	_, _ = e.EnsurePHPCGIRunning(majorMinor)
+	_, _ = SyncUserEnv(e.paths)
+	cb("✓ PHP " + resolvedVer + " berhasil dipasang di " + dst)
+	return nil
+}
+
+func (e *Engine) installComposer(ctx context.Context, cb LogCallback) error {
+	cb("==> Memasang Composer...")
+	phpBin := e.paths.FindTool("php")
+	if phpBin == "" {
+		return fmt.Errorf("PHP belum terpasang; pasang PHP terlebih dahulu")
+	}
+	pharPath := filepath.Join(e.paths.BinDir, "composer.phar")
+	if err := downloadFile(ctx, "https://getcomposer.org/download/latest-stable/composer.phar", pharPath); err != nil {
+		return err
+	}
+	batPath := filepath.Join(e.paths.BinDir, "composer.bat")
+	batBody := "@echo off\r\n\"" + phpBin + "\" \"" + pharPath + "\" %*\r\n"
+	if err := os.WriteFile(batPath, []byte(batBody), 0644); err != nil {
+		return err
+	}
+	cb("✓ Composer terpasang di " + batPath)
+	return nil
+}
+
+func (e *Engine) installJava(ctx context.Context, cb LogCallback, ver string) error {
+	cb("==> Mengunduh & memasang OpenJDK Temurin...")
+	if ver == "" {
+		ver = "21"
+	}
+	arch := "x64"
+	if runtime.GOARCH == "arm64" {
+		arch = "aarch64"
+	}
+	url := fmt.Sprintf("https://api.adoptium.net/v3/binary/latest/%s/ga/windows/%s/jdk/hotspot/normal/eclipse", ver, arch)
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-jdk-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+	cb("  Mengunduh " + url)
+	if err := downloadFile(ctx, url, tmpZip); err != nil {
+		return err
+	}
+	tmpExt := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-jdk-ext-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(tmpExt)
+	if err := extractZip(tmpZip, tmpExt); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(tmpExt)
+	if err != nil || len(entries) == 0 {
+		return fmt.Errorf("ekstraksi JDK kosong")
+	}
+	dst := filepath.Join(e.paths.ToolsDir, "java", ver)
+	_ = os.RemoveAll(dst)
+	if err := moveDir(filepath.Join(tmpExt, entries[0].Name()), dst); err != nil {
+		return err
+	}
+	if err := CreateJunction(filepath.Join(e.paths.ToolsDir, "java", "current"), dst); err != nil {
+		return err
+	}
+	_, _ = SyncUserEnv(e.paths)
+	cb("✓ OpenJDK " + ver + " berhasil dipasang")
+	return nil
+}
+
+func (e *Engine) installBun(ctx context.Context, cb LogCallback) error {
+	cb("==> Mengunduh & memasang Bun...")
+	url := "https://github.com/oven-sh/bun/releases/latest/download/bun-windows-x64.zip"
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-bun-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+	if err := downloadFile(ctx, url, tmpZip); err != nil {
+		return err
+	}
+	tmpExt := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-bun-ext-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(tmpExt)
+	if err := extractZip(tmpZip, tmpExt); err != nil {
+		return err
+	}
+	dst := filepath.Join(e.paths.ToolsDir, "bun")
+	_ = os.RemoveAll(dst)
+	if err := moveDir(filepath.Join(tmpExt, "bun-windows-x64"), dst); err != nil {
+		return err
+	}
+	_, _ = SyncUserEnv(e.paths)
+	cb("✓ Bun berhasil dipasang di " + dst)
+	return nil
+}
+
+func (e *Engine) installRust(ctx context.Context, cb LogCallback) error {
+	cb("==> Mengunduh & memasang Rust via rustup-init.exe...")
+	initExe := filepath.Join(os.TempDir(), fmt.Sprintf("rustup-init-%d.exe", time.Now().UnixNano()))
+	defer os.Remove(initExe)
+	if err := downloadFile(ctx, "https://win.rustup.rs/x86_64", initExe); err != nil {
+		return err
+	}
+	cargoHome := filepath.Join(e.paths.ToolsDir, "cargo")
+	rustupHome := filepath.Join(e.paths.ToolsDir, "rustup")
+	_ = os.MkdirAll(cargoHome, 0755)
+	_ = os.MkdirAll(rustupHome, 0755)
+
+	cmd := exec.CommandContext(ctx, initExe, "-y", "--no-modify-path")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.Env = withEnvOverrides(os.Environ(), map[string]string{
+		"CARGO_HOME":  cargoHome,
+		"RUSTUP_HOME": rustupHome,
+	})
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("rustup-init gagal: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+		// Remove empty stray ~/.rustup directory if created before RUSTUP_HOME was applied (never deletes non-empty user dir).
+		_ = os.Remove(filepath.Join(home, ".rustup"))
+	}
+	ApplyProcessEnv(e.paths)
+	_, _ = SyncUserEnv(e.paths)
+	cb("✓ Rust & Cargo berhasil dipasang")
+	return nil
+}
+
+func (e *Engine) installFlutter(ctx context.Context, cb LogCallback) error {
+	cb("==> Mengambil metadata rilis Flutter Windows...")
+	var meta struct {
+		BaseURL  string `json:"base_url"`
+		Current  struct {
+			Stable string `json:"stable"`
+		} `json:"current_release"`
+		Releases []struct {
+			Hash    string `json:"hash"`
+			Version string `json:"version"`
+			Archive string `json:"archive"`
+		} `json:"releases"`
+	}
+	if err := fetchJSONURL(ctx, "https://storage.googleapis.com/flutter_infra_release/releases/releases_windows.json", &meta); err != nil {
+		return err
+	}
+	archiveURL := ""
+	ver := ""
+	for _, r := range meta.Releases {
+		if r.Hash == meta.Current.Stable {
+			archiveURL = strings.TrimSuffix(meta.BaseURL, "/") + "/" + strings.TrimPrefix(r.Archive, "/")
+			ver = r.Version
+			break
+		}
+	}
+	if archiveURL == "" {
+		return fmt.Errorf("tidak menemukan arsip Flutter stable untuk Windows")
+	}
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-flutter-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+	cb("  Mengunduh Flutter " + ver + "...")
+	if err := downloadFile(ctx, archiveURL, tmpZip); err != nil {
+		return err
+	}
+	tmpExt := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-flutter-ext-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(tmpExt)
+	if err := extractZip(tmpZip, tmpExt); err != nil {
+		return err
+	}
+	dst := filepath.Join(e.paths.ToolsDir, "flutter")
+	_ = os.RemoveAll(dst)
+	if err := moveDir(filepath.Join(tmpExt, "flutter"), dst); err != nil {
+		return err
+	}
+	_, _ = SyncUserEnv(e.paths)
+	cb("✓ Flutter " + ver + " berhasil dipasang di " + dst)
+	return nil
+}
+
+func (e *Engine) installAndroidSDK(ctx context.Context, cb LogCallback) error {
+	cb("==> Mengunduh Android Command-line Tools Windows...")
+	url := "https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip"
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-android-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+	if err := downloadFile(ctx, url, tmpZip); err != nil {
+		return err
+	}
+	tmpExt := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-android-ext-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(tmpExt)
+	if err := extractZip(tmpZip, tmpExt); err != nil {
+		return err
+	}
+	dst := filepath.Join(e.paths.ToolsDir, "android-sdk", "cmdline-tools", "latest")
+	_ = os.RemoveAll(dst)
+	if err := moveDir(filepath.Join(tmpExt, "cmdline-tools"), dst); err != nil {
+		return err
+	}
+	_, _ = SyncUserEnv(e.paths)
+	cb("✓ Android SDK cmdline-tools terpasang di " + dst)
+	return nil
+}
+
+func (e *Engine) installNginx(ctx context.Context, cb LogCallback, ver string) error {
+	cb("==> Mengunduh & memasang Nginx Windows...")
+	if ver == "" {
+		vers := e.fetchLatestVersions(ctx, false)
+		ver = vers["nginx"]
+	}
+	if ver == "" {
+		ver = "1.31.10"
+	}
+	url := fmt.Sprintf("https://nginx.org/download/nginx-%s.zip", ver)
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-nginx-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+	cb("  Mengunduh " + url)
+	if err := downloadFile(ctx, url, tmpZip); err != nil {
+		return err
+	}
+	tmpExt := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-nginx-ext-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(tmpExt)
+	if err := extractZip(tmpZip, tmpExt); err != nil {
+		return err
+	}
+	_ = e.StopNginx()
+	_ = os.RemoveAll(e.paths.NginxDir)
+	if err := moveDir(filepath.Join(tmpExt, "nginx-"+ver), e.paths.NginxDir); err != nil {
+		return err
+	}
+	if err := e.EnsureNginxBaseConfig(); err != nil {
+		return err
+	}
+	_ = e.ReloadOrStartNginx()
+	_, _ = SyncUserEnv(e.paths)
+	cb("✓ Nginx " + ver + " berhasil dipasang di " + e.paths.NginxDir)
+	return nil
+}
+
+func (e *Engine) installMkcert(ctx context.Context, cb LogCallback) error {
+	cb("==> Mengunduh & memasang mkcert.exe...")
+	const mkcertVer = "1.4.4"
+	arch := "amd64"
+	if runtime.GOARCH == "arm64" {
+		arch = "arm64"
+	}
+	url := fmt.Sprintf("https://github.com/FiloSottile/mkcert/releases/download/v%s/mkcert-v%s-windows-%s.exe", mkcertVer, mkcertVer, arch)
+	dst := filepath.Join(e.paths.BinDir, "mkcert.exe")
+	cb("  Mengunduh " + url)
+	if err := downloadFile(ctx, url, dst); err != nil {
+		return err
+	}
+	cb("  ✓ mkcert.exe terpasang di " + dst)
+
+	rootCA := filepath.Join(e.paths.CARootDir, "rootCA.pem")
+	envOverrides := withEnvOverrides(os.Environ(), map[string]string{"CAROOT": e.paths.CARootDir})
+
+	// Ensure rootCA.pem exists without invoking blocking Windows GUI trust prompts first.
+	if !fileExists(rootCA) {
+		tmpCrt := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-ca-init-%d.pem", time.Now().UnixNano()))
+		tmpKey := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-ca-init-key-%d.pem", time.Now().UnixNano()))
+		defer os.Remove(tmpCrt)
+		defer os.Remove(tmpKey)
+		initCtx, initCancel := context.WithTimeout(ctx, 15*time.Second)
+		cmd := exec.CommandContext(initCtx, dst, "-cert-file", tmpCrt, "-key-file", tmpKey, "localhost")
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		cmd.Env = envOverrides
+		_, _ = cmd.CombinedOutput()
+		initCancel()
+	}
+
+	trusted := isRootCATrustedInWindows(ctx, rootCA)
+	if !trusted && config.IsRoot() && fileExists(rootCA) {
+		// Administrator can install directly to LocalMachine\Root silently without any GUI Security Warning popup.
+		addCtx, addCancel := context.WithTimeout(ctx, 15*time.Second)
+		cmd := exec.CommandContext(addCtx, "certutil.exe", "-addstore", "-f", "Root", rootCA)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		out, err := cmd.CombinedOutput()
+		addCancel()
+		if err == nil {
+			trusted = true
+		} else {
+			cb("  [i] certutil -addstore belum selesai: " + strings.TrimSpace(string(out)))
+		}
+	}
+
+	if trusted {
+		cb("✓ Root CA lokal mkcert terpercaya di Windows Certificate Store")
+	} else {
+		cb("  Memasang Root CA ke Windows Certificate Store (klik Yes bila dialog keamanan muncul)...")
+		caCtx, caCancel := context.WithTimeout(ctx, 20*time.Second)
+		cmd := exec.CommandContext(caCtx, dst, "-install")
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		cmd.Env = envOverrides
+		out, err := cmd.CombinedOutput()
+		caCancel()
+		if err != nil {
+			cb("[WARN] mkcert -install belum selesai/timeout (tetap dapat memakai Pure-Go SSL): " + strings.TrimSpace(string(out)))
+		} else {
+			cb("✓ Root CA lokal mkcert berhasil dipasang di Windows Certificate Store")
+		}
+	}
+
+	ApplyProcessEnv(e.paths)
+	_, _ = SyncUserEnv(e.paths)
+	return nil
+}
+
+func certPEMSHA1Thumbprint(pemPath string) string {
+	raw, err := os.ReadFile(pemPath)
+	if err != nil {
+		return ""
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return ""
+	}
+	sum := sha1.Sum(block.Bytes)
+	return hex.EncodeToString(sum[:])
+}
+
+func isRootCATrustedInWindows(ctx context.Context, rootCAPath string) bool {
+	thumb := certPEMSHA1Thumbprint(rootCAPath)
+	if thumb == "" {
+		return false
+	}
+	for _, args := range [][]string{
+		{"-user", "-verifystore", "Root", thumb},
+		{"-verifystore", "Root", thumb},
+	} {
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		cmd := exec.CommandContext(checkCtx, "certutil.exe", args...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		err := cmd.Run()
+		cancel()
+		if err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) installCloudflared(ctx context.Context, cb LogCallback) error {
+	cb("==> Mengunduh & memasang cloudflared.exe...")
+	arch := "amd64"
+	if runtime.GOARCH == "386" {
+		arch = "386"
+	}
+	url := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-%s.exe", arch)
+	dst := filepath.Join(e.paths.BinDir, "cloudflared.exe")
+	if err := downloadFile(ctx, url, dst); err != nil {
+		return err
+	}
+	_, _ = SyncUserEnv(e.paths)
+	cb("✓ cloudflared.exe berhasil dipasang di " + dst)
+	return nil
+}
+
+func (e *Engine) installPostgres(ctx context.Context, cb LogCallback, ver string) error {
+	cb("==> Mengunduh & memasang PostgreSQL Portable...")
+	if ver == "" {
+		ver = "17.4-1"
+	}
+	major := strings.Split(ver, ".")[0]
+	if !strings.Contains(ver, "-") {
+		// Map major version to known stable EDB binaries zip tag
+		known := map[string]string{
+			"17": "17.4-1",
+			"16": "16.8-1",
+			"15": "15.12-1",
+			"14": "14.17-1",
+		}
+		if full, ok := known[major]; ok {
+			ver = full
+		} else {
+			ver = major + ".0-1"
+		}
+	}
+	url := fmt.Sprintf("https://get.enterprisedb.com/postgresql/postgresql-%s-windows-x64-binaries.zip", ver)
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-pg-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+	cb("  Mengunduh " + url)
+	if err := downloadFile(ctx, url, tmpZip); err != nil {
+		return err
+	}
+	tmpExt := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-pg-ext-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(tmpExt)
+	if err := extractZip(tmpZip, tmpExt); err != nil {
+		return err
+	}
+
+	dst := filepath.Join(e.paths.ToolsDir, "postgres", major)
+	_ = os.RemoveAll(dst)
+	if err := moveDir(filepath.Join(tmpExt, "pgsql"), dst); err != nil {
+		return err
+	}
+
+	if err := e.EnsurePostgresClusterInitialized(major); err != nil {
+		return err
+	}
+	if err := CreateJunction(filepath.Join(e.paths.ToolsDir, "postgres", "current"), dst); err != nil {
+		return err
+	}
+	_ = e.StartPostgres(major)
+	_, _ = SyncUserEnv(e.paths)
+	cb("✓ PostgreSQL " + major + " berhasil dipasang & diinisialisasi")
+	return nil
+}
+
+func (e *Engine) installRedis(ctx context.Context, cb LogCallback) error {
+	cb("==> Mengunduh & memasang Redis Windows...")
+	vers := e.fetchLatestVersions(ctx, false)
+	ver := strings.TrimPrefix(strings.TrimSpace(vers["redis"]), "v")
+	if ver == "" {
+		ver = "8.12.0"
+	}
+	folderName := fmt.Sprintf("Redis-%s-Windows-x64-msys2", ver)
+	url := fmt.Sprintf("https://github.com/redis-windows/redis-windows/releases/download/%s/%s.zip", ver, folderName)
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-redis-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+	cb("  Mengunduh " + url)
+	if err := downloadFile(ctx, url, tmpZip); err != nil {
+		return err
+	}
+
+	tmpExt := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-redis-ext-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(tmpExt)
+	if err := extractZip(tmpZip, tmpExt); err != nil {
+		return err
+	}
+
+	srcDir := filepath.Join(tmpExt, folderName)
+	if !fileExists(filepath.Join(srcDir, "redis-server.exe")) {
+		if entries, err := os.ReadDir(tmpExt); err == nil {
+			for _, ent := range entries {
+				if ent.IsDir() && fileExists(filepath.Join(tmpExt, ent.Name(), "redis-server.exe")) {
+					srcDir = filepath.Join(tmpExt, ent.Name())
+					break
+				}
+			}
+		}
+	}
+	if !fileExists(filepath.Join(srcDir, "redis-server.exe")) {
+		srcDir = tmpExt
+	}
+
+	dst := filepath.Join(e.paths.ToolsDir, "redis")
+	_ = e.StopRedis()
+	_ = os.RemoveAll(dst)
+	if err := moveDir(srcDir, dst); err != nil {
+		return err
+	}
+	_ = e.EnsureRedisConf()
+	_ = e.StartRedis()
+	_, _ = SyncUserEnv(e.paths)
+	cb("✓ Redis " + ver + " berhasil dipasang di " + dst)
+	return nil
+}
+
+func fetchJSONURL(ctx context.Context, url string, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "wdev-win")
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("HTTP %d dari %s", resp.StatusCode, url)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(dst)
+}
+
+func downloadFile(ctx context.Context, url, dstPath string) error {
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "wdev-win")
+	client := &http.Client{Timeout: 10 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("gagal unduh %s (HTTP %d)", url, resp.StatusCode)
+	}
+
+	tmp := dstPath + ".part"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(f, resp.Body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmp)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmp)
+		return closeErr
+	}
+	return os.Rename(tmp, dstPath)
+}
+
+func extractZip(zipPath, dstDir string) error {
+	r, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+
+	cleanDst := filepath.Clean(dstDir)
+	if err := os.MkdirAll(cleanDst, 0755); err != nil {
+		return err
+	}
+
+	for _, f := range r.File {
+		target := filepath.Join(cleanDst, filepath.FromSlash(f.Name))
+		if !strings.HasPrefix(filepath.Clean(target)+string(filepath.Separator), cleanDst+string(filepath.Separator)) && filepath.Clean(target) != cleanDst {
+			return fmt.Errorf("entri zip tidak aman: %s", f.Name)
+		}
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(target, 0755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return err
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+		if err != nil {
+			_ = rc.Close()
+			return err
+		}
+		_, copyErr := io.Copy(out, rc)
+		_ = out.Close()
+		_ = rc.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+	}
+	return nil
+}
+
+func moveDir(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		return err
+	}
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	// Fallback cross-volume copy
+	if err := copyDirRecursive(src, dst); err != nil {
+		return err
+	}
+	return os.RemoveAll(src)
+}
+
+func copyDirRecursive(src, dst string) error {
+	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0755)
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(out, in)
+		_ = out.Close()
+		return copyErr
+	})
+}
+
+var nginxWinZipRe = regexp.MustCompile(`nginx-(\d+\.\d+\.\d+)\.zip`)
+
+func fetchNginxLatestWindows(ctx context.Context, baseClient *http.Client) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://nginx.org/en/download.html", nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "wdev-win")
+	resp, err := baseClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return ""
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if err != nil {
+		return ""
+	}
+	return parseLatestNginxWindowsFromHTML(string(raw))
+}
+
+func parseLatestNginxWindowsFromHTML(html string) string {
+	matches := nginxWinZipRe.FindAllStringSubmatch(html, -1)
+	best := ""
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		if best == "" || compareVersions(m[1], best) > 0 {
+			best = m[1]
+		}
+	}
+	return best
+}
+
+func fetchGitHubLatestTagRedirect(ctx context.Context, baseClient *http.Client, repo string) string {
+	client := &http.Client{
+		Timeout: baseClient.Timeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://github.com/"+repo+"/releases/latest", nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "wdev-win")
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	if idx := strings.LastIndex(loc, "/tag/"); idx >= 0 {
+		return strings.TrimSpace(loc[idx+len("/tag/"):])
+	}
+	return ""
+}
+
+func resMuSet(mu *sync.Mutex, m map[string]string, k, v string) {
+	if v == "" {
+		return
+	}
+	mu.Lock()
+	if _, exists := m[k]; !exists {
+		m[k] = v
+	}
+	mu.Unlock()
+}
+
+func resolveLatestForInstalled(latest map[string]string, prefix, installedVer string, majorMinor bool) string {
+	if latest == nil {
+		return ""
+	}
+	if strings.TrimSpace(installedVer) != "" {
+		var branchKey string
+		if majorMinor {
+			branchKey = majorMinorOrNone(installedVer)
+		} else {
+			branchKey = majorPartOrNone(installedVer)
+		}
+		if branchKey != "" && branchKey != "None" {
+			if branchLatest, ok := latest[prefix+":"+branchKey]; ok && branchLatest != "" {
+				return branchLatest
+			}
+		}
+	}
+	return latest[prefix]
+}
+
+func sortVersionsDesc(vers []string) {
+	sort.Slice(vers, func(i, j int) bool {
+		return compareVersions(vers[i], vers[j]) > 0
+	})
+}

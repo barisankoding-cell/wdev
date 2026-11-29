@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -142,9 +143,20 @@ func New(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("gagal membuat direktori db: %w", err)
 	}
 
-	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	if runtime.GOOS == "windows" {
+		// Use single-connection TRUNCATE journaling with memory temp store on Windows to prevent
+		// modernc.org/sqlite WAL -shm mmap contention / SQLITE_IOERR ("disk I/O error").
+		dsn = dbPath + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(TRUNCATE)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)"
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("gagal membuka sqlite: %w", err)
+	}
+	if runtime.GOOS == "windows" {
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+		db.SetConnMaxLifetime(0)
 	}
 
 	s := &Store{db: db}
@@ -153,10 +165,12 @@ func New(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("migrasi database gagal: %w", err)
 	}
 
-	// Ketatkan permission file database (termasuk WAL/SHM) agar tidak dapat dibaca user lokal lain
-	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
-		if _, statErr := os.Stat(p); statErr == nil {
-			_ = os.Chmod(p, 0600)
+	if runtime.GOOS != "windows" {
+		// Ketatkan permission file database (termasuk WAL/SHM) agar tidak dapat dibaca user lokal lain
+		for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+			if _, statErr := os.Stat(p); statErr == nil {
+				_ = os.Chmod(p, 0600)
+			}
 		}
 	}
 

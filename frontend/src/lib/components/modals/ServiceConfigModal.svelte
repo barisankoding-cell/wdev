@@ -2,7 +2,9 @@
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import * as Tabs from '#lib/components/ui/tabs/index.js';
 	import * as Alert from '#lib/components/ui/alert/index.js';
+	import * as Field from '#lib/components/ui/field/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import { Spinner } from '#lib/components/ui/spinner/index.js';
 	import { api } from '#lib/api/client.js';
@@ -37,6 +39,8 @@
 	let loadError = $state('');
 	let saving = $state(false);
 	let formError = $state('');
+	let restartAfterSave = $state(true);
+	const settingsFormId = 'service-config-settings-form';
 
 	let redisCfg = $state<RedisConfig | null>(null);
 	let pgCfg = $state<PostgresConfig | null>(null);
@@ -54,6 +58,7 @@
 	let savingRole = $state(false);
 	let deletingRole = $state('');
 	let flushingDB = $state<number | null>(null);
+	let managingPHPExt = $state('');
 
 	let logsText = $state('');
 	let logsUnit = $state('');
@@ -106,6 +111,7 @@
 	$effect(() => {
 		if (cp.serviceConfigOpen) {
 			activeTab = 'settings';
+			restartAfterSave = true;
 			redisInspect = null;
 			pgInspect = null;
 			phpInspect = null;
@@ -346,15 +352,66 @@
 		}
 	}
 
+	const hasActiveSettingsForm = $derived(
+		activeTab === 'settings' &&
+			!loadError &&
+			((cp.serviceConfigTarget === 'redis' && Boolean(redisCfg)) ||
+				(cp.serviceConfigTarget === 'postgresql' && Boolean(pgCfg)) ||
+				(cp.serviceConfigTarget === 'php-fpm' && Boolean(phpCfg)) ||
+				(cp.serviceConfigTarget === 'nginx' && Boolean(nginxCfg)) ||
+				(cp.serviceConfigTarget === 'docker' && Boolean(dockerCfg)))
+	);
+
+	const restartCheckboxLabel = $derived(
+		cp.serviceConfigTarget === 'nginx'
+			? t('modals.serviceConfig.nginx.testRestartLabel')
+			: cp.serviceConfigTarget === 'php-fpm'
+				? t('modals.serviceConfig.php.testRestartLabel')
+				: cp.serviceConfigTarget === 'docker'
+					? t('modals.serviceConfig.docker.restartAfterSave')
+					: t('modals.serviceConfig.common.restartAfterSave')
+	);
+
+	const saveButtonLabel = $derived(
+		cp.serviceConfigTarget === 'docker' && dockerCfg
+			? dockerCfg.installed
+				? t('modals.serviceConfig.docker.saveApplyBtn')
+				: t('modals.serviceConfig.docker.savePreConfigBtn')
+			: t('modals.serviceConfig.common.saveConfigBtn')
+	);
+
 	function handleTabChange(val: string) {
 		if (val === 'inspect') loadInspect();
 		else if (val === 'logs') loadLogs();
 	}
+
+	async function handleManagePHPExtension(name: string, action: 'install' | 'enable' | 'disable' | 'uninstall') {
+		if (!phpCfg) return;
+		managingPHPExt = name;
+		formError = '';
+		try {
+			const res = await api.managePHPExtension({
+				version: phpCfg.version,
+				name,
+				action,
+				restart: restartAfterSave
+			});
+			if (res.config) {
+				phpCfg = res.config;
+			}
+			cp.loadStatus(false);
+			toast.success(t('modals.serviceConfig.php.extSuccessToast', { name }));
+		} catch (err) {
+			formError = err instanceof Error ? err.message : t('modals.serviceConfig.saveErrorFallback');
+		} finally {
+			managingPHPExt = '';
+		}
+	}
 </script>
 
 <Dialog.Root bind:open={cp.serviceConfigOpen}>
-	<Dialog.Content class="flex max-h-[92dvh] max-w-[calc(100vw-1.5rem)] flex-col gap-4 overflow-hidden sm:max-w-[min(94vw,80rem)]">
-		<Dialog.Header class="shrink-0 pr-8">
+	<Dialog.Content class="flex max-h-[92dvh] max-w-[calc(100vw-1.5rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(94vw,80rem)]">
+		<Dialog.Header class="shrink-0 border-b px-4 pt-4 pb-3 pr-10 sm:px-6 sm:pt-5">
 			<Dialog.Title class="flex items-center gap-2">
 				<Settings2Icon class="size-4 shrink-0 text-primary" />
 				<span class="truncate">{modalTitle}</span>
@@ -363,36 +420,45 @@
 		</Dialog.Header>
 
 		{#if loadError}
-			<Alert.Root variant="destructive">
-				<AlertCircleIcon />
-				<Alert.Title>{t('modals.serviceConfig.loadFailedTitle')}</Alert.Title>
-				<Alert.Description>{loadError}</Alert.Description>
-			</Alert.Root>
+			<div class="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+				<Alert.Root variant="destructive">
+					<AlertCircleIcon />
+					<Alert.Title>{t('modals.serviceConfig.loadFailedTitle')}</Alert.Title>
+					<Alert.Description>{loadError}</Alert.Description>
+				</Alert.Root>
+			</div>
+			<Dialog.Footer class="mx-0 mb-0 flex shrink-0 justify-end border-t bg-muted/20 px-4 py-3 sm:px-6">
+				<Button type="button" variant="outline" onclick={() => (cp.serviceConfigOpen = false)}>
+					{t('common.actions.close')}
+				</Button>
+			</Dialog.Footer>
 		{:else if loading && !redisCfg && !pgCfg && !phpCfg && !nginxCfg && !dockerCfg}
-			<div class="flex flex-col gap-3 py-4">
+			<div class="flex flex-col gap-3 px-4 py-6 sm:px-6">
 				<Skeleton class="h-8 w-1/2" />
 				<Skeleton class="h-24 w-full" />
 				<Skeleton class="h-24 w-full" />
 			</div>
 		{:else}
-			<Tabs.Root bind:value={activeTab} onValueChange={handleTabChange} class="flex min-h-0 flex-1 flex-col gap-3">
-				<Tabs.List class={cn('grid w-full shrink-0 sm:inline-flex sm:w-auto', hasInspect ? 'grid-cols-3' : 'grid-cols-2')}>
-					<Tabs.Trigger value="settings">{t('modals.serviceConfig.tabSettings')}</Tabs.Trigger>
-					{#if hasInspect}
-						<Tabs.Trigger value="inspect">
-							<span class="truncate">
-								{cp.serviceConfigTarget === 'redis'
-									? t('modals.serviceConfig.tabInspectRedis')
-									: cp.serviceConfigTarget === 'php-fpm'
-										? t('modals.serviceConfig.tabInspectPhp')
-										: t('modals.serviceConfig.tabInspectPg')}
-							</span>
-						</Tabs.Trigger>
-					{/if}
-					<Tabs.Trigger value="logs">{t('modals.serviceConfig.tabLogs')}</Tabs.Trigger>
-				</Tabs.List>
+			<Tabs.Root bind:value={activeTab} onValueChange={handleTabChange} class="flex min-h-0 flex-1 flex-col gap-0 overflow-hidden">
+				<div class="shrink-0 border-b bg-muted/20 px-4 py-2.5 sm:px-6">
+					<Tabs.List class={cn('grid w-full sm:inline-flex sm:w-auto', hasInspect ? 'grid-cols-3' : 'grid-cols-2')}>
+						<Tabs.Trigger value="settings">{t('modals.serviceConfig.tabSettings')}</Tabs.Trigger>
+						{#if hasInspect}
+							<Tabs.Trigger value="inspect">
+								<span class="truncate">
+									{cp.serviceConfigTarget === 'redis'
+										? t('modals.serviceConfig.tabInspectRedis')
+										: cp.serviceConfigTarget === 'php-fpm'
+											? t('modals.serviceConfig.tabInspectPhp')
+											: t('modals.serviceConfig.tabInspectPg')}
+								</span>
+							</Tabs.Trigger>
+						{/if}
+						<Tabs.Trigger value="logs">{t('modals.serviceConfig.tabLogs')}</Tabs.Trigger>
+					</Tabs.List>
+				</div>
 
-				<div class="-mx-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1">
+				<div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
 					<Tabs.Content value="settings" class="mt-0">
 						{#if cp.serviceConfigTarget === 'redis' && redisCfg}
 							<RedisConfigPanel
@@ -404,6 +470,9 @@
 								{flushingDB}
 								{saving}
 								{formError}
+								formId={settingsFormId}
+								showActions={false}
+								bind:restart={restartAfterSave}
 								onSave={saveConfig}
 								onCancel={() => (cp.serviceConfigOpen = false)}
 								onRefreshInspect={loadInspect}
@@ -422,6 +491,9 @@
 								{savingRole}
 								{deletingRole}
 								{formError}
+								formId={settingsFormId}
+								showActions={false}
+								bind:restart={restartAfterSave}
 								onVersionChange={(v) => loadConfig(v)}
 								onSave={saveConfig}
 								onCancel={() => (cp.serviceConfigOpen = false)}
@@ -438,17 +510,25 @@
 								{inspectLoading}
 								{inspectError}
 								{saving}
+								{managingPHPExt}
 								{formError}
+								formId={settingsFormId}
+								showActions={false}
+								bind:restart={restartAfterSave}
 								onVersionChange={(v) => loadConfig(v)}
 								onSave={saveConfig}
 								onCancel={() => (cp.serviceConfigOpen = false)}
 								onRefreshInspect={() => loadInspect()}
+								onManageExtension={handleManagePHPExtension}
 							/>
 						{:else if cp.serviceConfigTarget === 'nginx' && nginxCfg}
 							<NginxConfigPanel
 								bind:config={nginxCfg}
 								{saving}
 								{formError}
+								formId={settingsFormId}
+								showActions={false}
+								bind:restart={restartAfterSave}
 								onSave={saveConfig}
 								onCancel={() => (cp.serviceConfigOpen = false)}
 							/>
@@ -457,6 +537,8 @@
 								bind:config={dockerCfg}
 								{saving}
 								{formError}
+								formId={settingsFormId}
+								showActions={false}
 								onSave={saveConfig}
 								onCancel={() => (cp.serviceConfigOpen = false)}
 							/>
@@ -541,6 +623,53 @@
 						</div>
 					</Tabs.Content>
 				</div>
+
+				{#if hasActiveSettingsForm}
+					<Dialog.Footer
+						class="mx-0 mb-0 flex shrink-0 flex-col gap-3 border-t bg-muted/20 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-6"
+					>
+						{#if cp.serviceConfigTarget === 'docker' && dockerCfg}
+							{#if dockerCfg.installed}
+								<Field.Field orientation="horizontal" class="w-auto">
+									<Checkbox id="svc-cfg-footer-restart" bind:checked={dockerCfg.restart} />
+									<Field.FieldLabel for="svc-cfg-footer-restart" class="cursor-pointer font-normal">
+										{restartCheckboxLabel}
+									</Field.FieldLabel>
+								</Field.Field>
+							{:else}
+								<div></div>
+							{/if}
+						{:else}
+							<Field.Field orientation="horizontal" class="w-auto">
+								<Checkbox id="svc-cfg-footer-restart" bind:checked={restartAfterSave} />
+								<Field.FieldLabel for="svc-cfg-footer-restart" class="cursor-pointer font-normal">
+									{restartCheckboxLabel}
+								</Field.FieldLabel>
+							</Field.Field>
+						{/if}
+						<div class="flex w-full flex-col-reverse gap-2 sm:w-auto sm:flex-row sm:items-center">
+							<Button type="button" variant="outline" class="min-h-10 sm:min-h-0" onclick={() => (cp.serviceConfigOpen = false)}>
+								{t('common.actions.cancel')}
+							</Button>
+							<Button type="submit" form={settingsFormId} class="min-h-10 sm:min-h-0" disabled={saving}>
+								{#if saving}
+									<Spinner data-icon="inline-start" />
+									{t('common.actions.saving')}
+								{:else}
+									{saveButtonLabel}
+								{/if}
+							</Button>
+						</div>
+					</Dialog.Footer>
+				{:else}
+					<Dialog.Footer
+						class="mx-0 mb-0 flex shrink-0 justify-end border-t bg-muted/20 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] sm:px-6"
+					>
+						<Button type="button" variant="outline" class="min-h-10 sm:min-h-0" onclick={() => (cp.serviceConfigOpen = false)}>
+							{t('common.actions.close')}
+						</Button>
+					</Dialog.Footer>
+				{/if}
 			</Tabs.Root>
 		{/if}
 	</Dialog.Content>

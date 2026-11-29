@@ -263,6 +263,12 @@ func TestBatchInstallValidationAndOrdering(t *testing.T) {
 		t.Fatalf("unexpected batchName=%q err=%q", batchName, errMsg)
 	}
 
+	// 3b. Prefix 'v' pada versi runtime dinormalisasi agar installer Linux tidak membentuk double 'v'
+	comp, normVer, normErr := validateInstallItem("node", "v22.14.0")
+	if normErr != "" || comp != "node" || normVer != "22.14.0" {
+		t.Fatalf("expected normalized node version 22.14.0, got comp=%q ver=%q err=%q", comp, normVer, normErr)
+	}
+
 	// 4. HTTP POST /api/install menolak batch kosong, komponen asing, atau versi berbahaya
 	badBodies := []string{
 		`{}`,

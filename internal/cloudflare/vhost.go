@@ -129,6 +129,9 @@ func (m *Manager) testAndReloadNginx() error {
 	if m.skipNginxExec {
 		return nil
 	}
+	if m.reloadNginxFn != nil {
+		return m.reloadNginxFn()
+	}
 	if nginxBin := findCFNginxBinary(); nginxBin != "" {
 		if out, err := m.runPrivileged(nginxBin, "-t"); err != nil {
 			return fmt.Errorf("konfigurasi nginx tidak valid: %s", out)
@@ -451,13 +454,13 @@ func (m *Manager) restartProfileServiceIfActive(profile string) {
 	}
 	if profile == "__legacy__" {
 		if m.isServiceActiveFn("cloudflared") {
-			_, _ = m.runPrivileged("systemctl", "restart", "cloudflared")
+			_, _ = m.controlServiceUnit("", "cloudflared", "restart")
 		}
 		return
 	}
 	unit := profileServiceUnit(profile)
 	if m.isServiceActiveFn(unit) {
-		_, _ = m.runPrivileged("systemctl", "restart", unit)
+		_, _ = m.controlServiceUnit(profile, unit, "restart")
 	}
 }
 

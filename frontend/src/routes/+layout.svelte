@@ -45,7 +45,7 @@
 			terminalStore.reset();
 			return;
 		}
-		if (isTerminalRoute) {
+		if (isTerminalRoute && !cp.isWinDev) {
 			terminalStore.activate();
 		}
 	});
@@ -160,7 +160,7 @@
 							: 'mx-auto flex w-full max-w-7xl flex-col gap-5 sm:gap-6'}
 				>
 					{@render children()}
-					{#if terminalStore.activated}
+					{#if terminalStore.activated && !cp.isWinDev}
 						<div class={isTerminalRoute ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
 							<TerminalWorkspace visible={isTerminalRoute} />
 						</div>
@@ -171,12 +171,14 @@
 	</Sidebar.Provider>
 
 	<ServiceConfigModal />
-	<SccacheStatsModal />
-	<ChangeCredsModal />
-	<TwoFactorModal />
-	<PanelDomainModal />
-	<ModeSwitchModal />
+	{#if !cp.isWinDev}
+		<SccacheStatsModal />
+		<ChangeCredsModal />
+		<TwoFactorModal />
+		<PanelDomainModal />
+		<ModeSwitchModal />
+		<SudoDialog />
+	{/if}
 	<TerminalDialog />
-	<SudoDialog />
 	<ConfirmDialog />
 {/if}

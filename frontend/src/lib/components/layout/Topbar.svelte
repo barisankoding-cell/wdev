@@ -108,72 +108,74 @@
 			</DropdownMenu.Content>
 		</DropdownMenu.Root>
 
-		<DropdownMenu.Root>
-			<DropdownMenu.Trigger>
-				{#snippet child({ props })}
-					<Button variant="outline" size="sm" class="gap-1.5 px-2.5" {...props}>
-						<UserIcon class="size-3.5 text-muted-foreground" />
-						<span class="max-w-[90px] truncate text-xs font-medium sm:max-w-none">
-							{authStore.authEnabled ? authStore.username : t('layout.topbar.panelMenuBtn')}
-						</span>
-					</Button>
-				{/snippet}
-			</DropdownMenu.Trigger>
-			<DropdownMenu.Content align="end" class="w-60">
-				<DropdownMenu.Group>
-					<DropdownMenu.Label class="text-xs text-muted-foreground">
-						{#if authStore.authEnabled}
-							{t('layout.topbar.signedInAs')} <strong class="text-foreground">{authStore.username}</strong>
-						{:else}
-							{t('layout.topbar.panelSettingsLabel')}
-						{/if}
-					</DropdownMenu.Label>
-					<DropdownMenu.Separator />
-					<DropdownMenu.Item onclick={() => modeStore.openModal()}>
-						{#if modeStore.mode === 'vps'}
-							<ServerIcon class="size-4 text-primary" />
-						{:else if modeStore.mode === 'local'}
-							<LaptopIcon class="size-4 text-primary" />
-						{:else}
-							<NetworkIcon class="size-4 text-primary" />
-						{/if}
-						<span>{t('layout.topbar.serverMode')}</span>
-						<span class="ml-auto rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-semibold text-primary">
-							{activeModeLabel}
-						</span>
-					</DropdownMenu.Item>
-					<DropdownMenu.Item onclick={() => authStore.openPanelDomain()}>
-						<GlobeIcon class="size-4" />
-						<span>{t('layout.topbar.panelDomainHttps')}</span>
-					</DropdownMenu.Item>
-					{#if authStore.authEnabled}
-						<DropdownMenu.Item onclick={() => authStore.openChangeCreds()}>
-							<KeyRoundIcon class="size-4" />
-							<span>{t('layout.topbar.changeCreds')}</span>
-						</DropdownMenu.Item>
-						<DropdownMenu.Item onclick={() => authStore.openTwoFactor()}>
-							<ShieldCheckIcon class="size-4" />
-							<span>{t('layout.topbar.twoFactorAuth')}</span>
-							<span
-								class={cn(
-									'ml-auto rounded px-1.5 py-0.5 text-[10px] font-semibold',
-									authStore.totpEnabled
-										? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-										: 'bg-muted text-muted-foreground'
-								)}
-							>
-								{authStore.totpEnabled ? t('layout.topbar.twoFactorOn') : t('layout.topbar.twoFactorOff')}
+		{#if !cp.isWinDev}
+			<DropdownMenu.Root>
+				<DropdownMenu.Trigger>
+					{#snippet child({ props })}
+						<Button variant="outline" size="sm" class="gap-1.5 px-2.5" {...props}>
+							<UserIcon class="size-3.5 text-muted-foreground" />
+							<span class="max-w-[90px] truncate text-xs font-medium sm:max-w-none">
+								{authStore.authEnabled ? authStore.username : t('layout.topbar.panelMenuBtn')}
+							</span>
+						</Button>
+					{/snippet}
+				</DropdownMenu.Trigger>
+				<DropdownMenu.Content align="end" class="w-60">
+					<DropdownMenu.Group>
+						<DropdownMenu.Label class="text-xs text-muted-foreground">
+							{#if authStore.authEnabled}
+								{t('layout.topbar.signedInAs')} <strong class="text-foreground">{authStore.username}</strong>
+							{:else}
+								{t('layout.topbar.panelSettingsLabel')}
+							{/if}
+						</DropdownMenu.Label>
+						<DropdownMenu.Separator />
+						<DropdownMenu.Item onclick={() => modeStore.openModal()}>
+							{#if modeStore.mode === 'vps'}
+								<ServerIcon class="size-4 text-primary" />
+							{:else if modeStore.mode === 'local'}
+								<LaptopIcon class="size-4 text-primary" />
+							{:else}
+								<NetworkIcon class="size-4 text-primary" />
+							{/if}
+							<span>{t('layout.topbar.serverMode')}</span>
+							<span class="ml-auto rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-semibold text-primary">
+								{activeModeLabel}
 							</span>
 						</DropdownMenu.Item>
-						<DropdownMenu.Separator />
-						<DropdownMenu.Item onclick={() => authStore.logout()} class="text-destructive focus:text-destructive">
-							<LogOutIcon class="size-4" />
-							<span>{t('layout.topbar.signOut')}</span>
+						<DropdownMenu.Item onclick={() => authStore.openPanelDomain()}>
+							<GlobeIcon class="size-4" />
+							<span>{t('layout.topbar.panelDomainHttps')}</span>
 						</DropdownMenu.Item>
-					{/if}
-				</DropdownMenu.Group>
-			</DropdownMenu.Content>
-		</DropdownMenu.Root>
+						{#if authStore.authEnabled}
+							<DropdownMenu.Item onclick={() => authStore.openChangeCreds()}>
+								<KeyRoundIcon class="size-4" />
+								<span>{t('layout.topbar.changeCreds')}</span>
+							</DropdownMenu.Item>
+							<DropdownMenu.Item onclick={() => authStore.openTwoFactor()}>
+								<ShieldCheckIcon class="size-4" />
+								<span>{t('layout.topbar.twoFactorAuth')}</span>
+								<span
+									class={cn(
+										'ml-auto rounded px-1.5 py-0.5 text-[10px] font-semibold',
+										authStore.totpEnabled
+											? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+											: 'bg-muted text-muted-foreground'
+									)}
+								>
+									{authStore.totpEnabled ? t('layout.topbar.twoFactorOn') : t('layout.topbar.twoFactorOff')}
+								</span>
+							</DropdownMenu.Item>
+							<DropdownMenu.Separator />
+							<DropdownMenu.Item onclick={() => authStore.logout()} class="text-destructive focus:text-destructive">
+								<LogOutIcon class="size-4" />
+								<span>{t('layout.topbar.signOut')}</span>
+							</DropdownMenu.Item>
+						{/if}
+					</DropdownMenu.Group>
+				</DropdownMenu.Content>
+			</DropdownMenu.Root>
+		{/if}
 
 		<Button
 			variant="outline"

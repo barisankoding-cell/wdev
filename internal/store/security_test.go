@@ -231,7 +231,8 @@ func TestSecurityEventAndBlockTimezonePreservation(t *testing.T) {
 	}
 	defer db.Close()
 
-	tsWIB := time.Date(2026, 11, 27, 14, 2, 33, 0, wib)
+	// Gunakan tanggal relatif terhadap waktu sekarang agar blok 24 jam tetap aktif saat dijalankan di tanggal berapa pun.
+	tsWIB := time.Now().In(wib).Truncate(time.Second)
 	if _, err := db.SaveSecurityEvent(SecurityEventRecord{
 		Timestamp:   tsWIB,
 		SourceIP:    "127.0.0.1",

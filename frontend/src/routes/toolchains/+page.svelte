@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import * as Card from '#lib/components/ui/card/index.js';
+	import * as NativeSelect from '#lib/components/ui/native-select/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Separator } from '#lib/components/ui/separator/index.js';
@@ -24,6 +25,7 @@
 	let loading = $state(true);
 	let refreshing = $state(false);
 	let envStatus = $state<EnvStatusResponse | null>(null);
+	let selectedVersions = $state<Record<string, string>>({});
 
 	function localizeToolchainDesc(item: ToolchainStatus): string {
 		return i18n.tryTranslate(`toolchains.descriptions.${item.id}`) ?? item.description;
@@ -107,20 +109,20 @@
 		<div class="grid gap-3 sm:gap-4 md:grid-cols-2 xl:grid-cols-3">
 			{#each toolchains as item (item.id)}
 				<Card.Root class="flex flex-col justify-between">
-					<Card.Header>
-						<div class="flex flex-wrap items-start justify-between gap-2">
-							<div class="min-w-0">
-								<Card.Title class="text-base">{item.name}</Card.Title>
-								<Card.Description class="mt-1">{localizeToolchainDesc(item)}</Card.Description>
+					<Card.Header class="gap-1.5">
+						<div class="flex items-start justify-between gap-3">
+							<Card.Title class="min-w-0 flex-1 text-base leading-snug">{item.name}</Card.Title>
+							<div class="shrink-0">
+								{#if !item.installed}
+									<StatusBadge tone="neutral" label={t('common.status.notInstalled')} />
+								{:else if item.has_update}
+									<StatusBadge tone="warning" label={t('common.status.updateAvailable')} />
+								{:else}
+									<StatusBadge tone="success" label={t('common.status.installed')} />
+								{/if}
 							</div>
-							{#if !item.installed}
-								<StatusBadge tone="neutral" label={t('common.status.notInstalled')} />
-							{:else if item.has_update}
-								<StatusBadge tone="warning" label={t('common.status.updateAvailable')} />
-							{:else}
-								<StatusBadge tone="success" label={t('common.status.installed')} />
-							{/if}
 						</div>
+						<Card.Description class="line-clamp-2 min-h-10">{localizeToolchainDesc(item)}</Card.Description>
 					</Card.Header>
 
 					<Card.Content>
@@ -143,17 +145,54 @@
 								<span class="text-muted-foreground">{t('toolchains.latestRelease')}</span>
 								<span class="truncate font-mono font-medium">{item.latest_version || '-'}</span>
 							</div>
+							{#if item.available_versions?.length}
+								<Separator />
+								<div class="flex items-center justify-between gap-2">
+									<span class="text-muted-foreground">Versi</span>
+									<NativeSelect.Root
+										size="sm"
+										class="w-36"
+										aria-label="Target version"
+										bind:value={selectedVersions[item.id]}
+									>
+										<NativeSelect.Option value="">
+											{item.has_update && item.latest_version
+												? `Update (${item.latest_version})`
+												: item.installed && item.installed_version
+													? `Active (${item.installed_version})`
+													: `Auto (${item.latest_version || item.available_versions[0]})`}
+										</NativeSelect.Option>
+										{#each item.available_versions as ver (ver)}
+											<NativeSelect.Option value={ver}>{ver}</NativeSelect.Option>
+										{/each}
+									</NativeSelect.Root>
+								</div>
+							{/if}
 						</div>
 					</Card.Content>
 
 	<Card.Footer class="flex flex-wrap gap-2">
-		{#if !item.installed}
+		{@const chosenVersion = selectedVersions[item.id]?.trim() || ''}
+		{#if chosenVersion}
+			<Button size="sm" class="flex-1" onclick={() => cp.triggerInstall(item.install_component, chosenVersion)}>
+				<DownloadIcon data-icon="inline-start" />
+				{t('toolchains.installNowBtn')} ({chosenVersion})
+			</Button>
+		{:else if !item.installed}
 			<Button size="sm" class="flex-1" onclick={() => cp.triggerInstall(item.install_component)}>
 				<DownloadIcon data-icon="inline-start" />
 				{t('toolchains.installNowBtn')}
 			</Button>
 		{:else if item.has_update}
-			<Button size="sm" class="flex-1" onclick={() => cp.triggerInstall(item.install_component)}>
+			<Button
+				size="sm"
+				class="flex-1"
+				onclick={() =>
+					cp.triggerInstall(
+						item.install_component,
+						cp.isWinDev || item.available_versions?.length ? item.latest_version || undefined : undefined
+					)}
+			>
 				<ArrowUpCircleIcon data-icon="inline-start" />
 				{t('toolchains.updateToBtn', { version: item.latest_version })}
 			</Button>
@@ -162,13 +201,17 @@
 				variant="outline"
 				size="sm"
 				class="flex-1"
-				onclick={() => cp.triggerInstall(item.install_component)}
+				onclick={() =>
+					cp.triggerInstall(
+						item.install_component,
+						item.available_versions?.length ? item.installed_version || undefined : undefined
+					)}
 			>
 				<RefreshCwIcon data-icon="inline-start" />
 				{t('common.actions.reinstall')}
 			</Button>
 		{/if}
-		{#if item.id === 'rust' && item.installed}
+		{#if item.id === 'rust' && item.installed && !cp.isWinDev}
 			<Button variant="secondary" size="sm" onclick={() => cp.openSccacheStats()}>
 				<ActivityIcon data-icon="inline-start" />
 				{t('toolchains.sccacheStatsBtn')}
@@ -190,7 +233,7 @@
 						<span>{t('toolchains.envTitle')}</span>
 					</Card.Title>
 					<Card.Description>
-						{t('toolchains.envDesc', { path: '/etc/profile.d/wdev.sh' })}
+						{t('toolchains.envDesc', { path: cp.isWinDev ? 'HKCU\\Environment' : '/etc/profile.d/wdev.sh' })}
 					</Card.Description>
 				</div>
 				<div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
