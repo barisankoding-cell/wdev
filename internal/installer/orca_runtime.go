@@ -202,11 +202,10 @@ func setOrcaAutostart(user, home string, enable bool) error {
 }
 
 func orcaServiceActive(ctx context.Context, user, home string) bool {
-	cmd := exec.CommandContext(ctx, "systemctl", "--user", "is-active", "--quiet", "orca.service")
-	if os.Geteuid() == 0 && user != "" && user != "root" {
-		cmd = exec.CommandContext(ctx, "runuser", "-u", user, "--", "systemctl", "--user", "is-active", "--quiet", "orca.service")
+	if !hasUserSystemdSocket(userSystemdRuntimeDir(user)) {
+		return false
 	}
-	cmd.Env = userSystemctlEnv(user, home)
+	cmd := buildRunAsUserCmd(ctx, user, home, "systemctl", "--user", "is-active", "--quiet", "orca.service")
 	return cmd.Run() == nil
 }
 
@@ -225,6 +224,10 @@ func PrintOrcaStatus(ctx context.Context, home string) {
 	fmt.Printf("Versi Terpasang     : %s\n", orcaVersionOrUnknown(orcaBinaryVersion(ctx, user, home, orcaInstallDir(home))))
 	if orcaServiceActive(ctx, user, home) {
 		fmt.Println("Status Headless Svc : RUNNING (systemd user orca.service)")
+	} else if isSystemOrcaServiceActive(ctx) {
+		fmt.Println("Status Headless Svc : RUNNING (systemd system orca.service)")
+	} else if isAnyOrcaProcessRunning(ctx, user) {
+		fmt.Println("Status Headless Svc : RUNNING (process)")
 	} else {
 		fmt.Println("Status Headless Svc : INACTIVE")
 	}
@@ -342,7 +345,7 @@ func launchOrcaDesktop(ctx context.Context, user, home string, args []string) in
 		fmt.Fprintln(os.Stderr, "Biner Orca Desktop tidak ditemukan. Jalankan: wdev install orca-desktop")
 		return 1
 	}
-	_ = orcaUserSystemctl(ctx, nil, user, home, "stop", "orca.service")
+	stopOrcaService(ctx, nil, user, home)
 
 	extra := orcaDesktopSandboxArgs(bin)
 	argv := append([]string{bin}, append(extra, args...)...)
@@ -409,7 +412,7 @@ func HandleOrcaProgram(argv0 string, args []string) bool {
 			if len(args) > 1 {
 				switch args[1] {
 				case "stop":
-					_ = orcaUserSystemctl(ctx, nil, user, home, "stop", "orca.service")
+					stopOrcaService(ctx, nil, user, home)
 					fmt.Println("✓ Layanan Orca Headless dihentikan.")
 					return true
 				case "status":
@@ -425,7 +428,12 @@ func HandleOrcaProgram(argv0 string, args []string) bool {
 			}
 			os.Exit(runOrcaSwitch(ctx, inst, user, home, []string{"headless"}))
 		case "stop":
-			_ = orcaUserSystemctl(ctx, nil, user, home, "disable", "--now", "orca.service")
+			if orcaSysUnitExistsFn() {
+				_ = runOrcaSystemctl(ctx, nil, "disable", "--now", "orca.service")
+			}
+			if home != "" && orcaUserUnitExistsFn(home) && isUserSystemdReachable(ctx, user, home) {
+				_ = orcaUserSystemctl(ctx, nil, user, home, "disable", "--now", "orca.service")
+			}
 			fmt.Println("✓ Layanan Orca dihentikan.")
 		case "status":
 			PrintOrcaStatus(ctx, home)

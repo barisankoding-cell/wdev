@@ -1405,18 +1405,26 @@ func (inst *Installer) UninstallOrca(ctx context.Context, cb LogCallback, purge 
 	cb("==> Menghentikan layanan Orca ADE...")
 	if orcaSystemUnitExists() {
 		_ = inst.runCmd(ctx, cb, "systemctl", "disable", "--now", "orca.service")
+		_ = inst.runCmd(ctx, cb, "systemctl", "disable", "--now", "orca-update.timer")
 	}
 	if userHome != "" {
-		if orcaUserUnitExists(userHome) {
+		userSysdOK := isUserSystemdReachable(ctx, targetUser, userHome)
+		if orcaUserUnitExists(userHome) && userSysdOK {
 			_ = runAsUser(ctx, cb, targetUser, userHome, "systemctl", "--user", "disable", "--now", "orca.service")
 		}
-		_ = runAsUser(ctx, cb, targetUser, userHome, "systemctl", "--user", "disable", "--now", "orca-update.timer")
-		_ = os.Remove(filepath.Join(userHome, ".config", "systemd", "user", "orca.service"))
-		_ = os.Remove(filepath.Join(userHome, ".config", "systemd", "user", "orca-update.service"))
-		_ = os.Remove(filepath.Join(userHome, ".config", "systemd", "user", "orca-update.timer"))
-		_ = runAsUser(ctx, cb, targetUser, userHome, "systemctl", "--user", "daemon-reload")
+		if userSysdOK {
+			_ = runAsUser(ctx, cb, targetUser, userHome, "systemctl", "--user", "disable", "--now", "orca-update.timer")
+		}
+		removeOrcaUserServiceUnits(userHome)
+		if userSysdOK {
+			_ = runAsUser(ctx, cb, targetUser, userHome, "systemctl", "--user", "daemon-reload")
+		}
 	}
-	_ = inst.runCmd(ctx, cb, "rm", "-f", "/etc/systemd/system/orca.service", "/etc/systemd/system/orca-update.service", "/etc/systemd/system/orca-update.timer")
+	_ = inst.runCmd(ctx, cb, "rm", "-f",
+		filepath.Join(orcaSystemUnitDir, "orca.service"),
+		filepath.Join(orcaSystemUnitDir, "orca-update.service"),
+		filepath.Join(orcaSystemUnitDir, "orca-update.timer"),
+	)
 	_ = inst.runCmd(ctx, cb, "systemctl", "daemon-reload")
 
 	cb("==> Menghapus instalasi biner Orca ADE...")

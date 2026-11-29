@@ -24,6 +24,8 @@ var (
 	orcaAppImagePath       = defaultOrcaAppImagePath
 	orcaGlobalBinDir       = "/usr/local/bin"
 	orcaServerDir          = "/usr/local/lib/orca-server"
+	orcaSystemUnitDir      = "/etc/systemd/system"
+	orcaRunUserRoot        = "/run/user"
 	orcaIsDebianHostFn     = isDebianHost
 	orcaSystemFileExistsFn = fileExistsLocal
 	orcaServerBinaryFn     = findOrcaServerBinary
@@ -34,6 +36,9 @@ var (
 	resolveOrcaUserFn      = ResolveOrcaUser
 	orcaUserUnitExistsFn   = orcaUserUnitExists
 	orcaSysUnitExistsFn    = orcaSystemUnitExists
+	userSystemdAvailableFn = ensureAndCheckUserSystemd
+	ensureOrcaRuntimeDepsFn = ensureOrcaDebRuntimeDeps
+	verifyOrcaServiceFn    = verifyOrcaServiceStarted
 	fetchOrcaReleaseFn     = fetchGitHubLatestRelease
 	downloadOrcaFileFn     = downloadFileCtx
 	extractOrcaDebFn       = func(inst *Installer, ctx context.Context, cb LogCallback, debPath, destDir string) error {
@@ -479,6 +484,49 @@ func orcaBinaryVersion(ctx context.Context, user, home, appDir string) string {
 	return runOrcaVersionProbe(ctx, user, home, bin)
 }
 
+func userSystemdRuntimeDir(user string) string {
+	uid := ""
+	if user != "" {
+		if u, err := osuser.Lookup(user); err == nil && u.Uid != "" {
+			uid = u.Uid
+		}
+	} else if uidNum := os.Getuid(); uidNum > 0 {
+		uid = strconv.Itoa(uidNum)
+	}
+	if uid != "" {
+		rt := filepath.Join(orcaRunUserRoot, uid)
+		if fi, statErr := os.Stat(rt); statErr == nil && fi.IsDir() {
+			return rt
+		}
+	}
+	if os.Geteuid() != 0 {
+		cur, err := osuser.Current()
+		if user == "" || (err == nil && cur.Username == user) {
+			if curRT := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); curRT != "" {
+				if fi, statErr := os.Stat(curRT); statErr == nil && fi.IsDir() {
+					return curRT
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func hasUserSystemdSocket(runtimeDir string) bool {
+	if runtimeDir == "" {
+		return false
+	}
+	for _, rel := range []string{
+		filepath.Join("systemd", "private"),
+		"bus",
+	} {
+		if _, err := os.Stat(filepath.Join(runtimeDir, rel)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func userSystemctlEnv(user, home string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -496,49 +544,108 @@ func userSystemctlEnv(user, home string) []string {
 	}
 	if user != "" {
 		env = append(env, "USER="+user, "LOGNAME="+user)
-		if u, err := osuser.Lookup(user); err == nil {
-			runtimeDir := "/run/user/" + u.Uid
-			if fi, statErr := os.Stat(runtimeDir); statErr == nil && fi.IsDir() {
-				env = append(env, "XDG_RUNTIME_DIR="+runtimeDir)
-				if _, busErr := os.Stat(filepath.Join(runtimeDir, "bus")); busErr == nil {
-					env = append(env, "DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(runtimeDir, "bus"))
-				}
-			}
+	}
+	if runtimeDir := userSystemdRuntimeDir(user); runtimeDir != "" {
+		env = append(env, "XDG_RUNTIME_DIR="+runtimeDir)
+		if _, busErr := os.Stat(filepath.Join(runtimeDir, "bus")); busErr == nil {
+			env = append(env, "DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(runtimeDir, "bus"))
 		}
 	}
 	return env
 }
 
+func buildRunAsUserCmd(ctx context.Context, user, home, name string, args ...string) *exec.Cmd {
+	env := userSystemctlEnv(user, home)
+	var cmd *exec.Cmd
+	if os.Geteuid() == 0 && user != "" && user != "root" {
+		// Teruskan XDG_RUNTIME_DIR/DBUS_SESSION_BUS_ADDRESS lewat `env` setelah PAM runuser
+		// agar tidak terhapus oleh konfigurasi PAM distro.
+		var fwdEnv []string
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "XDG_RUNTIME_DIR=") || strings.HasPrefix(kv, "DBUS_SESSION_BUS_ADDRESS=") {
+				fwdEnv = append(fwdEnv, kv)
+			}
+		}
+		runArgs := []string{"-u", user, "--"}
+		if len(fwdEnv) > 0 {
+			runArgs = append(runArgs, "env")
+			runArgs = append(runArgs, fwdEnv...)
+		}
+		runArgs = append(runArgs, name)
+		runArgs = append(runArgs, args...)
+		cmd = exec.CommandContext(ctx, "runuser", runArgs...)
+		if home != "" {
+			cmd.Dir = home
+		} else {
+			cmd.Dir = "/"
+		}
+	} else {
+		cmd = exec.CommandContext(ctx, name, args...)
+	}
+	cmd.Env = env
+	return cmd
+}
+
 // ensureUserSystemdSession mengaktifkan linger dan memastikan systemd user bus
 // milik user target aktif sebelum menjalankan systemctl --user.
-func ensureUserSystemdSession(ctx context.Context, cb LogCallback, user string) {
-	if os.Geteuid() != 0 || user == "" || user == "root" {
-		return
+func ensureUserSystemdSession(ctx context.Context, cb LogCallback, user string) bool {
+	if user == "root" {
+		return false
 	}
-	linger := exec.CommandContext(ctx, "loginctl", "enable-linger", user)
-	if out, err := linger.CombinedOutput(); err != nil && cb != nil {
-		cb(fmt.Sprintf("[WARN] loginctl enable-linger %s: %v (%s)", user, err, strings.TrimSpace(string(out))))
+	if os.Geteuid() != 0 {
+		return hasUserSystemdSocket(userSystemdRuntimeDir(user))
+	}
+	if user == "" {
+		return false
 	}
 	u, err := osuser.Lookup(user)
 	if err != nil || u.Uid == "" {
-		return
+		return false
 	}
-	busPath := filepath.Join("/run/user", u.Uid, "bus")
-	if _, statErr := os.Stat(busPath); statErr == nil {
-		return
+	runtimeDir := filepath.Join(orcaRunUserRoot, u.Uid)
+	if _, statErr := os.Stat(filepath.Join("/var/lib/systemd/linger", user)); statErr != nil {
+		linger := exec.CommandContext(ctx, "loginctl", "enable-linger", user)
+		if out, lErr := linger.CombinedOutput(); lErr != nil && cb != nil {
+			cb(fmt.Sprintf("[WARN] loginctl enable-linger %s: %v (%s)", user, lErr, strings.TrimSpace(string(out))))
+		}
 	}
-	_ = exec.CommandContext(ctx, "systemctl", "start", "user@"+u.Uid+".service").Run()
+	if hasUserSystemdSocket(runtimeDir) {
+		return true
+	}
+	if startErr := exec.CommandContext(ctx, "systemctl", "start", "user@"+u.Uid+".service").Run(); startErr != nil && !hasUserSystemdSocket(runtimeDir) {
+		return false
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, statErr := os.Stat(busPath); statErr == nil {
-			return
+		if hasUserSystemdSocket(runtimeDir) {
+			return true
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+	return hasUserSystemdSocket(runtimeDir)
+}
+
+func isUserSystemdReachable(ctx context.Context, user, home string) bool {
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return false
+	}
+	if !hasUserSystemdSocket(userSystemdRuntimeDir(user)) {
+		return false
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return buildRunAsUserCmd(qCtx, user, home, "systemctl", "--user", "show-environment").Run() == nil
+}
+
+func ensureAndCheckUserSystemd(ctx context.Context, cb LogCallback, user, home string) bool {
+	if !ensureUserSystemdSession(ctx, cb, user) {
+		return false
+	}
+	return isUserSystemdReachable(ctx, user, home)
 }
 
 // runAsUser menjalankan perintah sebagai user target (mis. systemctl --user).
@@ -546,22 +653,7 @@ func runAsUser(ctx context.Context, cb LogCallback, user, home, name string, arg
 	if cb != nil {
 		cb(fmt.Sprintf("==> [%s] %s %s", user, name, strings.Join(args, " ")))
 	}
-	var cmd *exec.Cmd
-	switch {
-	case os.Geteuid() == 0 && user != "" && user != "root":
-		runArgs := append([]string{"-u", user, "--", name}, args...)
-		cmd = exec.CommandContext(ctx, "runuser", runArgs...)
-		if home != "" {
-			cmd.Dir = home
-		} else {
-			cmd.Dir = "/"
-		}
-	case os.Geteuid() == 0:
-		cmd = exec.CommandContext(ctx, name, args...)
-	default:
-		cmd = exec.CommandContext(ctx, name, args...)
-	}
-	cmd.Env = userSystemctlEnv(user, home)
+	cmd := buildRunAsUserCmd(ctx, user, home, name, args...)
 	out, err := cmd.CombinedOutput()
 	outStr := strings.TrimSpace(string(out))
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
@@ -578,6 +670,393 @@ func runAsUser(ctx context.Context, cb LogCallback, user, home, name string, arg
 	return nil
 }
 
+func runOrcaPrivilegedCmd(ctx context.Context, cb LogCallback, extraEnv []string, name string, args ...string) ([]byte, error) {
+	if cb != nil {
+		prefix := ""
+		if os.Geteuid() != 0 {
+			prefix = "[sudo] "
+		}
+		cb(fmt.Sprintf("==> %s%s %s", prefix, name, strings.Join(args, " ")))
+	}
+	var cmd *exec.Cmd
+	if os.Geteuid() == 0 {
+		cmd = exec.CommandContext(ctx, name, args...)
+		if len(extraEnv) > 0 {
+			cmd.Env = append(os.Environ(), extraEnv...)
+		}
+	} else if len(extraEnv) > 0 {
+		sudoArgs := append([]string{"env"}, extraEnv...)
+		sudoArgs = append(sudoArgs, name)
+		sudoArgs = append(sudoArgs, args...)
+		cmd = exec.CommandContext(ctx, "sudo", sudoArgs...)
+	} else {
+		cmd = exec.CommandContext(ctx, "sudo", append([]string{name}, args...)...)
+	}
+	out, err := cmd.CombinedOutput()
+	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+		if line != "" && cb != nil {
+			cb(line)
+		}
+	}
+	return out, err
+}
+
+var orcaSharedLibPackages = map[string][]string{
+	"libglib-2.0.so.0":       {"libglib2.0-0t64", "libglib2.0-0"},
+	"libgobject-2.0.so.0":    {"libglib2.0-0t64", "libglib2.0-0"},
+	"libgio-2.0.so.0":        {"libglib2.0-0t64", "libglib2.0-0"},
+	"libnspr4.so":            {"libnspr4"},
+	"libnss3.so":             {"libnss3"},
+	"libnssutil3.so":         {"libnss3"},
+	"libsmime3.so":           {"libnss3"},
+	"libatk-1.0.so.0":        {"libatk1.0-0t64", "libatk1.0-0"},
+	"libatk-bridge-2.0.so.0": {"libatk-bridge2.0-0t64", "libatk-bridge2.0-0"},
+	"libcups.so.2":           {"libcups2t64", "libcups2"},
+	"libdbus-1.so.3":         {"libdbus-1-3"},
+	"libcairo.so.2":          {"libcairo2"},
+	"libgtk-3.so.0":          {"libgtk-3-0t64", "libgtk-3-0"},
+	"libpango-1.0.so.0":      {"libpango-1.0-0"},
+	"libpangocairo-1.0.so.0": {"libpangocairo-1.0-0"},
+	"libX11.so.6":            {"libx11-6"},
+	"libX11-xcb.so.1":        {"libx11-xcb1"},
+	"libXcomposite.so.1":     {"libxcomposite1"},
+	"libXdamage.so.1":        {"libxdamage1"},
+	"libXext.so.6":           {"libxext6"},
+	"libXfixes.so.3":         {"libxfixes3"},
+	"libXrandr.so.2":         {"libxrandr2"},
+	"libgbm.so.1":            {"libgbm1"},
+	"libdrm.so.2":            {"libdrm2"},
+	"libexpat.so.1":          {"libexpat1"},
+	"libxcb.so.1":            {"libxcb1"},
+	"libxkbcommon.so.0":      {"libxkbcommon0"},
+	"libxshmfence.so.1":      {"libxshmfence1"},
+	"libudev.so.1":           {"libudev1"},
+	"libasound.so.2":         {"libasound2t64", "libasound2"},
+	"libatspi.so.0":          {"libatspi2.0-0t64", "libatspi2.0-0"},
+}
+
+func parseMissingSharedLibs(lddOut string) []string {
+	if strings.Contains(lddOut, "not a dynamic executable") || strings.Contains(lddOut, "statically linked") {
+		return nil
+	}
+	var missing []string
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(lddOut, "\n") {
+		if !strings.Contains(line, "=> not found") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) > 0 && !seen[fields[0]] {
+			seen[fields[0]] = true
+			missing = append(missing, fields[0])
+		}
+	}
+	return missing
+}
+
+func findMissingSharedLibs(ctx context.Context, bin string) ([]string, error) {
+	lddPath, err := exec.LookPath("ldd")
+	if err != nil || bin == "" {
+		return nil, nil
+	}
+	out, _ := exec.CommandContext(ctx, lddPath, bin).CombinedOutput()
+	return parseMissingSharedLibs(string(out)), nil
+}
+
+func parseAptPolicyCandidates(raw string) map[string]bool {
+	available := make(map[string]bool)
+	curPkg := ""
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") && strings.HasSuffix(line, ":") {
+			curPkg = strings.TrimSuffix(line, ":")
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if curPkg != "" && strings.HasPrefix(trimmed, "Candidate:") {
+			cand := strings.TrimSpace(strings.TrimPrefix(trimmed, "Candidate:"))
+			if cand != "" && cand != "(none)" {
+				available[curPkg] = true
+			}
+		}
+	}
+	return available
+}
+
+func resolveOrcaSharedLibPackages(missingLibs []string, available map[string]bool) []string {
+	var pkgs []string
+	seenGroup := make(map[string]bool)
+	seenPkg := make(map[string]bool)
+	for _, lib := range missingLibs {
+		group := orcaSharedLibPackages[lib]
+		if len(group) == 0 {
+			continue
+		}
+		key := strings.Join(group, "|")
+		if seenGroup[key] {
+			continue
+		}
+		seenGroup[key] = true
+		for _, cand := range group {
+			if available[cand] {
+				if !seenPkg[cand] {
+					seenPkg[cand] = true
+					pkgs = append(pkgs, cand)
+				}
+				break
+			}
+		}
+	}
+	return pkgs
+}
+
+func queryAptAvailablePackages(ctx context.Context, candidates []string) map[string]bool {
+	if len(candidates) == 0 {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, "apt-cache", append([]string{"policy"}, candidates...)...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	return parseAptPolicyCandidates(string(out))
+}
+
+// ensureOrcaDebRuntimeDeps memasang shared library runtime Electron yang dibutuhkan
+// oleh biner Orca hasil ekstraksi .deb pada Debian/Ubuntu minimal.
+func ensureOrcaDebRuntimeDeps(ctx context.Context, cb LogCallback, home string) error {
+	if !orcaIsDebianHostFn() || home == "" {
+		return nil
+	}
+	if _, err := exec.LookPath("apt-get"); err != nil {
+		return nil
+	}
+	bin := orcaAppBinary(home)
+	if bin == "" {
+		return nil
+	}
+	missing, err := findMissingSharedLibs(ctx, bin)
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+
+	var allCandidates []string
+	seenCand := make(map[string]bool)
+	for _, lib := range missing {
+		for _, cand := range orcaSharedLibPackages[lib] {
+			if !seenCand[cand] {
+				seenCand[cand] = true
+				allCandidates = append(allCandidates, cand)
+			}
+		}
+	}
+	if len(allCandidates) == 0 {
+		return fmt.Errorf("shared library Orca tidak ditemukan (%s)", strings.Join(missing, ", "))
+	}
+
+	if cb != nil {
+		cb(fmt.Sprintf("==> Memasang %d dependensi runtime shared library untuk Orca ADE...", len(missing)))
+	}
+	available := queryAptAvailablePackages(ctx, allCandidates)
+	pkgs := resolveOrcaSharedLibPackages(missing, available)
+	if len(pkgs) == 0 {
+		_, _ = runOrcaPrivilegedCmd(ctx, cb, []string{"DEBIAN_FRONTEND=noninteractive"}, "apt-get", "update", "-qq")
+		available = queryAptAvailablePackages(ctx, allCandidates)
+		pkgs = resolveOrcaSharedLibPackages(missing, available)
+	}
+	if len(pkgs) == 0 {
+		return fmt.Errorf("paket dependensi Orca tidak ditemukan di repositori apt (%s)", strings.Join(missing, ", "))
+	}
+
+	installArgs := append([]string{"install", "-y", "--no-install-recommends"}, pkgs...)
+	if out, instErr := runOrcaPrivilegedCmd(ctx, cb, []string{"DEBIAN_FRONTEND=noninteractive"}, "apt-get", installArgs...); instErr != nil {
+		_, _ = runOrcaPrivilegedCmd(ctx, cb, []string{"DEBIAN_FRONTEND=noninteractive"}, "apt-get", "update", "-qq")
+		if out2, retryErr := runOrcaPrivilegedCmd(ctx, cb, []string{"DEBIAN_FRONTEND=noninteractive"}, "apt-get", installArgs...); retryErr != nil {
+			errMsg := strings.TrimSpace(string(out2))
+			if errMsg == "" {
+				errMsg = strings.TrimSpace(string(out))
+			}
+			return fmt.Errorf("gagal memasang dependensi runtime Orca (%s): %s", strings.Join(pkgs, " "), errMsg)
+		}
+	}
+
+	stillMissing, _ := findMissingSharedLibs(ctx, bin)
+	if len(stillMissing) > 0 {
+		return fmt.Errorf("shared library Orca masih belum lengkap setelah instalasi: %s", strings.Join(stillMissing, ", "))
+	}
+	return nil
+}
+
+func inspectOrcaSystemdProps(ctx context.Context, user, home string, isSystemUnit bool) (activeState, subState, execStatus string, err error) {
+	args := []string{"show", "orca.service", "--property=ActiveState,SubState,ExecMainStatus"}
+	var out []byte
+	if isSystemUnit {
+		out, err = exec.CommandContext(ctx, "systemctl", args...).Output()
+		if err != nil && os.Geteuid() != 0 {
+			out, err = exec.CommandContext(ctx, "sudo", append([]string{"-n", "systemctl"}, args...)...).Output()
+		}
+	} else {
+		out, err = buildRunAsUserCmd(ctx, user, home, "systemctl", append([]string{"--user"}, args...)...).Output()
+	}
+	if err != nil {
+		return "", "", "", err
+	}
+	props := parseSystemctlEnvOutput(string(out))
+	return strings.TrimSpace(props["ActiveState"]), strings.TrimSpace(props["SubState"]), strings.TrimSpace(props["ExecMainStatus"]), nil
+}
+
+func readOrcaFailureLog(ctx context.Context, user, home string, isSystemUnit bool) string {
+	jCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	args := []string{"-u", "orca.service", "-n", "6", "--no-pager", "-o", "cat"}
+	var out []byte
+	var err error
+	if isSystemUnit {
+		if os.Geteuid() == 0 {
+			out, err = exec.CommandContext(jCtx, "journalctl", args...).Output()
+		} else {
+			out, err = exec.CommandContext(jCtx, "sudo", append([]string{"-n", "journalctl"}, args...)...).Output()
+		}
+	} else {
+		out, err = buildRunAsUserCmd(jCtx, user, home, "journalctl", append([]string{"--user"}, args...)...).Output()
+	}
+	if err != nil {
+		return ""
+	}
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, " | ")
+}
+
+func verifyOrcaServiceStarted(ctx context.Context, user, home string, isSystemUnit bool) error {
+	const totalChecks = 4
+	const stepWait = 300 * time.Millisecond
+	for i := 0; i < totalChecks; i++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(stepWait):
+		}
+
+		activeState, subState, execStatus, err := inspectOrcaSystemdProps(ctx, user, home, isSystemUnit)
+		if err != nil {
+			active := false
+			if isSystemUnit {
+				active = isSystemOrcaServiceActive(ctx)
+			} else {
+				active = orcaServiceActive(ctx, user, home)
+			}
+			if !active && i == totalChecks-1 {
+				return fmt.Errorf("orca.service gagal tetap aktif setelah dijalankan")
+			}
+			if active && i == totalChecks-1 {
+				return nil
+			}
+			continue
+		}
+
+		if activeState == "failed" || activeState == "inactive" || subState == "auto-restart" {
+			detail := readOrcaFailureLog(ctx, user, home, isSystemUnit)
+			msg := fmt.Sprintf("orca.service gagal tetap berjalan (state=%s/%s", activeState, subState)
+			if execStatus != "" && execStatus != "0" {
+				msg += ", exit=" + execStatus
+			}
+			msg += ")"
+			if detail != "" {
+				msg += ": " + detail
+			}
+			return fmt.Errorf("%s", msg)
+		}
+		if activeState == "active" && subState == "running" && i == totalChecks-1 {
+			return nil
+		}
+	}
+
+	activeState, subState, execStatus, err := inspectOrcaSystemdProps(ctx, user, home, isSystemUnit)
+	if err == nil && (activeState != "active" || subState == "auto-restart") {
+		detail := readOrcaFailureLog(ctx, user, home, isSystemUnit)
+		msg := fmt.Sprintf("orca.service tidak aktif (state=%s/%s", activeState, subState)
+		if execStatus != "" && execStatus != "0" {
+			msg += ", exit=" + execStatus
+		}
+		msg += ")"
+		if detail != "" {
+			msg += ": " + detail
+		}
+		return fmt.Errorf("%s", msg)
+	}
+	return nil
+}
+
+func runOrcaSystemctl(ctx context.Context, cb LogCallback, args ...string) error {
+	if cb != nil {
+		cb("==> systemctl " + strings.Join(args, " "))
+	}
+	var cmd *exec.Cmd
+	if os.Geteuid() == 0 {
+		cmd = exec.CommandContext(ctx, "systemctl", args...)
+	} else {
+		cmd = exec.CommandContext(ctx, "sudo", append([]string{"systemctl"}, args...)...)
+	}
+	out, err := cmd.CombinedOutput()
+	outStr := strings.TrimSpace(string(out))
+	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+		if line != "" && cb != nil {
+			cb(line)
+		}
+	}
+	if err != nil {
+		if outStr != "" {
+			return fmt.Errorf("systemctl %s gagal: %s", strings.Join(args, " "), outStr)
+		}
+		return err
+	}
+	return nil
+}
+
+func writeOrcaSystemUnitFile(ctx context.Context, cb LogCallback, dstPath string, content []byte) error {
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err == nil {
+		if err := os.WriteFile(dstPath, content, 0o644); err == nil {
+			return nil
+		}
+	} else if os.Geteuid() == 0 {
+		return err
+	}
+	tmpFile, err := os.CreateTemp("", "wdev-orca-unit-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmpFile.Write(content); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if cb != nil {
+		cb("==> [sudo] install -D -m 0644 " + dstPath)
+	}
+	out, err := exec.CommandContext(ctx, "sudo", "install", "-D", "-m", "0644", tmpPath, dstPath).CombinedOutput()
+	if err != nil {
+		if outStr := strings.TrimSpace(string(out)); outStr != "" {
+			return fmt.Errorf("gagal menulis %s: %s", dstPath, outStr)
+		}
+		return err
+	}
+	return nil
+}
+
 func orcaUserUnitExists(home string) bool {
 	_, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", "orca.service"))
 	return err == nil
@@ -585,7 +1064,7 @@ func orcaUserUnitExists(home string) bool {
 
 func orcaSystemUnitExists() bool {
 	for _, p := range []string{
-		"/etc/systemd/system/orca.service",
+		filepath.Join(orcaSystemUnitDir, "orca.service"),
 		"/usr/lib/systemd/system/orca.service",
 		"/lib/systemd/system/orca.service",
 	} {
@@ -601,20 +1080,39 @@ func isSystemOrcaServiceActive(ctx context.Context) bool {
 }
 
 func stopOrcaService(ctx context.Context, cb LogCallback, user, home string) {
-	if home != "" && orcaUserUnitExistsFn(home) {
+	if home != "" && orcaUserUnitExistsFn(home) && isUserSystemdReachable(ctx, user, home) {
 		_ = runAsUser(ctx, cb, user, home, "systemctl", "--user", "stop", "orca.service")
 	}
 	if orcaSysUnitExistsFn() {
-		_ = exec.CommandContext(ctx, "systemctl", "stop", "orca.service").Run()
+		_ = runOrcaSystemctl(ctx, cb, "stop", "orca.service")
 	}
 }
 
 func startOrcaService(ctx context.Context, cb LogCallback, user, home string, useUserUnit bool) error {
-	if useUserUnit {
-		ensureUserSystemdSession(ctx, cb, user)
-		return orcaUserSystemctl(ctx, cb, user, home, "start", "orca.service")
+	if home != "" && IsOrcaInstalled(home) {
+		if err := ensureOrcaRuntimeDepsFn(ctx, cb, home); err != nil {
+			return err
+		}
 	}
-	return exec.CommandContext(ctx, "systemctl", "start", "orca.service").Run()
+	if useUserUnit && !orcaSysUnitExistsFn() {
+		if userSystemdAvailableFn(ctx, cb, user, home) {
+			if err := orcaUserSystemctl(ctx, cb, user, home, "start", "orca.service"); err != nil {
+				return err
+			}
+			return verifyOrcaServiceFn(ctx, user, home, false)
+		}
+		if home != "" && IsOrcaInstalled(home) {
+			return startOrcaViaSystemUnitFallback(ctx, cb, user, home, "start")
+		}
+		if err := orcaUserSystemctl(ctx, cb, user, home, "start", "orca.service"); err != nil {
+			return err
+		}
+		return verifyOrcaServiceFn(ctx, user, home, false)
+	}
+	if err := runOrcaSystemctl(ctx, cb, "start", "orca.service"); err != nil {
+		return err
+	}
+	return verifyOrcaServiceFn(ctx, user, home, true)
 }
 
 // wdevExecutable menentukan biner wdev yang dipakai untuk symlink helper Orca.
@@ -823,36 +1321,102 @@ func orcaUserSystemctl(ctx context.Context, cb LogCallback, user, home string, a
 	return runAsUser(ctx, cb, user, home, "systemctl", append([]string{"--user"}, args...)...)
 }
 
-func ensureOrcaUserServiceUnit(user, home string) error {
+func prepareOrcaServiceExecAndEnv(user, home string) (execBin, binDir, envLine string, err error) {
 	if err := ensureUserDir(user, home, filepath.Join(home, ".config", "orca")); err != nil {
-		return err
+		return "", "", "", err
 	}
 	chownPath(user, filepath.Join(home, ".config", "orca"))
 
 	if orcaRealCLI(home) != "" {
 		if err := ensureOrcaLauncher(user, home); err != nil {
-			return err
+			return "", "", "", err
 		}
 	}
 
-	binDir := filepath.Join(home, ".local", "bin")
-	unitDir := filepath.Join(home, ".config", "systemd", "user")
-	if err := ensureUserDir(user, home, unitDir); err != nil {
-		return err
-	}
-
-	execBin := filepath.Join(binDir, "orca-ide")
+	binDir = filepath.Join(home, ".local", "bin")
+	execBin = filepath.Join(binDir, "orca-ide")
 	if !fileExistsLocal(execBin) || isWdevBinaryLink(execBin) {
 		if cli := orcaRealCLI(home); cli != "" {
 			execBin = cli
 		}
 	}
+	if !fileExistsLocal(execBin) {
+		if srv := orcaServerBinaryFn(); srv != "" {
+			execBin = srv
+		}
+	}
 
-	browser := detectOrcaBrowser()
-	envLine := ""
-	if browser != "" {
+	if browser := detectOrcaBrowser(); browser != "" {
 		envLine = fmt.Sprintf("Environment=\"ORCA_BROWSER_EXECUTABLE=%s\"\n", browser)
 	}
+	return execBin, binDir, envLine, nil
+}
+
+func buildOrcaUpdateUnits() (updateUnit, updateTimer string) {
+	updateUnit = fmt.Sprintf(`[Unit]
+Description=Periksa & terapkan pembaruan Orca ADE (wdev)
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=%s install orca-update
+`, wdevExecutable())
+	updateTimer = `[Unit]
+Description=Pemeriksaan pembaruan Orca ADE harian (wdev)
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
+`
+	return updateUnit, updateTimer
+}
+
+func removeOrcaUserServiceUnits(home string) {
+	if home == "" {
+		return
+	}
+	unitDir := filepath.Join(home, ".config", "systemd", "user")
+	for _, name := range []string{"orca.service", "orca-update.service", "orca-update.timer"} {
+		_ = os.Remove(filepath.Join(unitDir, name))
+	}
+}
+
+func removeOrcaSystemServiceUnits(ctx context.Context, cb LogCallback) {
+	paths := []string{
+		filepath.Join(orcaSystemUnitDir, "orca.service"),
+		filepath.Join(orcaSystemUnitDir, "orca-update.service"),
+		filepath.Join(orcaSystemUnitDir, "orca-update.timer"),
+	}
+	removed := false
+	for _, p := range paths {
+		if err := os.Remove(p); err == nil {
+			removed = true
+		} else if !os.IsNotExist(err) && os.Geteuid() != 0 {
+			if exec.CommandContext(ctx, "sudo", "rm", "-f", p).Run() == nil {
+				removed = true
+			}
+		}
+	}
+	if removed && cb != nil {
+		cb("==> Membersihkan unit systemd sistem Orca lama...")
+	}
+}
+
+func ensureOrcaUserServiceUnit(user, home string) error {
+	execBin, binDir, envLine, err := prepareOrcaServiceExecAndEnv(user, home)
+	if err != nil {
+		return err
+	}
+
+	unitDir := filepath.Join(home, ".config", "systemd", "user")
+	if err := ensureUserDir(user, home, unitDir); err != nil {
+		return err
+	}
+
 	unit := fmt.Sprintf(`[Unit]
 Description=Orca ADE Headless Server
 After=network.target
@@ -869,25 +1433,7 @@ Environment="ORCA_ALLOW_INSECURE_WEB_PAIRING=1"
 WantedBy=default.target
 `, execBin, binDir, envLine)
 
-	updateUnit := fmt.Sprintf(`[Unit]
-Description=Periksa & terapkan pembaruan Orca ADE (wdev)
-After=network.target
-
-[Service]
-Type=oneshot
-ExecStart=%s install orca-update
-`, wdevExecutable())
-	updateTimer := `[Unit]
-Description=Pemeriksaan pembaruan Orca ADE harian (wdev)
-
-[Timer]
-OnCalendar=daily
-Persistent=true
-RandomizedDelaySec=1h
-
-[Install]
-WantedBy=timers.target
-`
+	updateUnit, updateTimer := buildOrcaUpdateUnits()
 	if err := os.WriteFile(filepath.Join(unitDir, "orca.service"), []byte(unit), 0o644); err != nil {
 		return err
 	}
@@ -898,6 +1444,79 @@ WantedBy=timers.target
 		return err
 	}
 	chownPath(user, unitDir)
+	return nil
+}
+
+func ensureOrcaSystemServiceUnit(ctx context.Context, cb LogCallback, user, home string) error {
+	execBin, binDir, envLine, err := prepareOrcaServiceExecAndEnv(user, home)
+	if err != nil {
+		return err
+	}
+
+	svcUser := strings.TrimSpace(user)
+	if svcUser == "" {
+		if cur, cErr := osuser.Current(); cErr == nil && cur.Username != "" {
+			svcUser = cur.Username
+		} else {
+			svcUser = "root"
+		}
+	}
+	workDir := home
+	if workDir == "" {
+		workDir = "/"
+	}
+	userEnv := ""
+	if home != "" {
+		userEnv += fmt.Sprintf("Environment=\"HOME=%s\"\n", home)
+	}
+	userEnv += fmt.Sprintf("Environment=\"USER=%s\"\nEnvironment=\"LOGNAME=%s\"\n", svcUser, svcUser)
+
+	unit := fmt.Sprintf(`[Unit]
+Description=Orca ADE Headless Server
+After=network.target
+
+[Service]
+Type=simple
+User=%s
+WorkingDirectory=%s
+ExecStart=%s serve --supervise --force
+Restart=always
+RestartSec=5
+%sEnvironment="PATH=%s:/usr/local/bin:/usr/bin:/bin"
+Environment="ORCA_ALLOW_INSECURE_WEB_PAIRING=1"
+%s
+[Install]
+WantedBy=multi-user.target
+`, svcUser, workDir, execBin, userEnv, binDir, envLine)
+
+	updateUnit, updateTimer := buildOrcaUpdateUnits()
+	if err := writeOrcaSystemUnitFile(ctx, cb, filepath.Join(orcaSystemUnitDir, "orca.service"), []byte(unit)); err != nil {
+		return err
+	}
+	if err := writeOrcaSystemUnitFile(ctx, cb, filepath.Join(orcaSystemUnitDir, "orca-update.service"), []byte(updateUnit)); err != nil {
+		return err
+	}
+	return writeOrcaSystemUnitFile(ctx, cb, filepath.Join(orcaSystemUnitDir, "orca-update.timer"), []byte(updateTimer))
+}
+
+func startOrcaViaSystemUnitFallback(ctx context.Context, cb LogCallback, user, home, action string) error {
+	if err := ensureOrcaSystemServiceUnit(ctx, cb, user, home); err != nil {
+		return fmt.Errorf("gagal menyiapkan unit systemd sistem orca.service: %w", err)
+	}
+	removeOrcaUserServiceUnits(home)
+	if err := runOrcaSystemctl(ctx, cb, "daemon-reload"); err != nil {
+		return err
+	}
+	_ = runOrcaSystemctl(ctx, cb, "reset-failed", "orca.service")
+	if err := runOrcaSystemctl(ctx, cb, "enable", "orca.service"); err != nil {
+		return err
+	}
+	if err := runOrcaSystemctl(ctx, cb, action, "orca.service"); err != nil {
+		return err
+	}
+	if action == "start" || action == "restart" {
+		return verifyOrcaServiceFn(ctx, user, home, true)
+	}
 	return nil
 }
 
@@ -922,12 +1541,16 @@ func applyOrcaMode(ctx context.Context, cb LogCallback, user, home, mode string)
 	switch mode {
 	case "desktop":
 		logf("==> Menghentikan layanan Orca Headless...")
-		if orcaUserUnitExistsFn(home) {
+		if orcaUserUnitExistsFn(home) && isUserSystemdReachable(ctx, user, home) {
 			_ = orcaUserSystemctl(ctx, cb, user, home, "disable", "--now", "orca.service")
 			_ = orcaUserSystemctl(ctx, cb, user, home, "disable", "--now", "orca-update.timer")
 		}
 		if orcaSysUnitExistsFn() {
-			_ = exec.CommandContext(ctx, "systemctl", "disable", "--now", "orca.service").Run()
+			_ = runOrcaSystemctl(ctx, cb, "disable", "--now", "orca.service")
+			_ = runOrcaSystemctl(ctx, nil, "disable", "--now", "orca-update.timer")
+		}
+		if err := ensureOrcaRuntimeDepsFn(ctx, cb, home); err != nil {
+			return err
 		}
 		_ = os.Remove(filepath.Join(home, ".config", "autostart", "orca-ide.desktop"))
 		ensureOrcaDesktopEntry(user, home, "")
@@ -935,21 +1558,58 @@ func applyOrcaMode(ctx context.Context, cb LogCallback, user, home, mode string)
 		return nil
 
 	case "headless":
-		if err := ensureOrcaUserServiceUnit(user, home); err != nil {
+		if err := ensureOrcaRuntimeDepsFn(ctx, cb, home); err != nil {
 			return err
 		}
-		ensureUserSystemdSession(ctx, cb, user)
 
-		_ = orcaUserSystemctl(ctx, cb, user, home, "daemon-reload")
-		_ = orcaUserSystemctl(ctx, cb, user, home, "reset-failed", "orca.service")
-		if err := orcaUserSystemctl(ctx, cb, user, home, "enable", "orca.service"); err != nil {
+		if orcaSysUnitExistsFn() && orcaServerBinaryFn() != "" && orcaRealCLI(home) == "" {
+			_ = runOrcaSystemctl(ctx, cb, "daemon-reload")
+			_ = runOrcaSystemctl(ctx, cb, "reset-failed", "orca.service")
+			if err := runOrcaSystemctl(ctx, cb, "enable", "orca.service"); err != nil {
+				return err
+			}
+			if err := runOrcaSystemctl(ctx, cb, "restart", "orca.service"); err != nil {
+				return err
+			}
+			if err := verifyOrcaServiceFn(ctx, user, home, true); err != nil {
+				return err
+			}
+			logf("✓ Orca ADE diatur ke mode Headless Server (systemd system orca.service, auto-start saat boot).")
+			return nil
+		}
+
+		if userSystemdAvailableFn(ctx, cb, user, home) {
+			if orcaSysUnitExistsFn() {
+				_ = runOrcaSystemctl(ctx, cb, "disable", "--now", "orca.service")
+				_ = runOrcaSystemctl(ctx, nil, "disable", "--now", "orca-update.timer")
+				removeOrcaSystemServiceUnits(ctx, cb)
+				_ = runOrcaSystemctl(ctx, nil, "daemon-reload")
+			}
+			if err := ensureOrcaUserServiceUnit(user, home); err != nil {
+				return err
+			}
+			_ = orcaUserSystemctl(ctx, cb, user, home, "daemon-reload")
+			_ = orcaUserSystemctl(ctx, cb, user, home, "reset-failed", "orca.service")
+			if err := orcaUserSystemctl(ctx, cb, user, home, "enable", "orca.service"); err != nil {
+				return err
+			}
+			if err := orcaUserSystemctl(ctx, cb, user, home, "restart", "orca.service"); err != nil {
+				return err
+			}
+			if err := verifyOrcaServiceFn(ctx, user, home, false); err != nil {
+				return err
+			}
+			_ = orcaUserSystemctl(ctx, cb, user, home, "enable", "--now", "orca-update.timer")
+			logf("✓ Orca ADE diatur ke mode Headless Server (systemd user, auto-start saat boot).")
+			return nil
+		}
+
+		logf("[INFO] systemd user bus tidak tersedia; menggunakan unit systemd sistem (/etc/systemd/system/orca.service).")
+		if err := startOrcaViaSystemUnitFallback(ctx, cb, user, home, "restart"); err != nil {
 			return err
 		}
-		if err := orcaUserSystemctl(ctx, cb, user, home, "restart", "orca.service"); err != nil {
-			return err
-		}
-		_ = orcaUserSystemctl(ctx, cb, user, home, "enable", "--now", "orca-update.timer")
-		logf("✓ Orca ADE diatur ke mode Headless Server (systemd user, auto-start saat boot).")
+		_ = runOrcaSystemctl(ctx, cb, "enable", "--now", "orca-update.timer")
+		logf("✓ Orca ADE diatur ke mode Headless Server (systemd system orca.service, auto-start saat boot).")
 		return nil
 	}
 	return fmt.Errorf("mode Orca tidak valid: %s", mode)
@@ -1301,7 +1961,7 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 `, svcUser, dataPath, globalOrca)
-	if err := inst.writeSystemFile(ctx, cb, "/etc/systemd/system/orca.service", []byte(serviceUnit), "644"); err != nil {
+	if err := inst.writeSystemFile(ctx, cb, filepath.Join(orcaSystemUnitDir, "orca.service"), []byte(serviceUnit), "644"); err != nil {
 		return err
 	}
 	_ = inst.runCmd(ctx, cb, "systemctl", "daemon-reload")
@@ -1400,17 +2060,24 @@ func ControlOrcaService(ctx context.Context, action string) error {
 		effectiveAction = "restart"
 	}
 
-	user, home := ResolveOrcaUser()
+	user, home := resolveOrcaUserFn()
 
-	// 1. Jika terpasang sebagai unit systemd sistem (tarball server non-Debian)
-	if orcaSystemUnitExists() {
-		cmd := exec.CommandContext(ctx, "systemctl", effectiveAction, "orca.service")
-		if os.Geteuid() != 0 {
-			cmd = exec.CommandContext(ctx, "sudo", "systemctl", effectiveAction, "orca.service")
+	// 1. Jika terpasang sebagai unit systemd sistem (tarball server atau fallback headless)
+	if orcaSysUnitExistsFn() {
+		if effectiveAction == "start" || effectiveAction == "restart" {
+			if home != "" && IsOrcaInstalled(home) {
+				if err := ensureOrcaRuntimeDepsFn(ctx, nil, home); err != nil {
+					return err
+				}
+			}
+			_ = runOrcaSystemctl(ctx, nil, "reset-failed", "orca.service")
+			_ = runOrcaSystemctl(ctx, nil, "enable", "orca.service")
 		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("systemctl %s orca.service gagal: %s", effectiveAction, strings.TrimSpace(string(out)))
+		if err := runOrcaSystemctl(ctx, nil, effectiveAction, "orca.service"); err != nil {
+			return err
+		}
+		if effectiveAction == "start" || effectiveAction == "restart" {
+			return verifyOrcaServiceFn(ctx, user, home, true)
 		}
 		return nil
 	}
@@ -1418,7 +2085,7 @@ func ControlOrcaService(ctx context.Context, action string) error {
 	// 2. Unit systemd user (jalur utama Debian/Ubuntu)
 	if !IsOrcaInstalled(home) {
 		if effectiveAction == "stop" {
-			if home != "" && orcaUserUnitExists(home) {
+			if home != "" && orcaUserUnitExistsFn(home) && isUserSystemdReachable(ctx, user, home) {
 				_ = orcaUserSystemctl(ctx, nil, user, home, "stop", "orca.service")
 			}
 			return nil
@@ -1431,21 +2098,32 @@ func ControlOrcaService(ctx context.Context, action string) error {
 	}
 
 	if effectiveAction == "stop" {
-		if !orcaUserUnitExists(home) {
+		if !orcaUserUnitExistsFn(home) || !isUserSystemdReachable(ctx, user, home) {
 			return nil
 		}
 		return orcaUserSystemctl(ctx, nil, user, home, "stop", "orca.service")
 	}
 
-	// Pastikan unit user, launcher, kepemilikan direktori, dan sesi systemd user siap
-	if err := ensureOrcaUserServiceUnit(user, home); err != nil {
-		return fmt.Errorf("gagal menyiapkan unit systemd user orca.service: %w", err)
+	if err := ensureOrcaRuntimeDepsFn(ctx, nil, home); err != nil {
+		return err
 	}
-	ensureUserSystemdSession(ctx, nil, user)
-	_ = orcaUserSystemctl(ctx, nil, user, home, "daemon-reload")
-	_ = orcaUserSystemctl(ctx, nil, user, home, "reset-failed", "orca.service")
-	_ = orcaUserSystemctl(ctx, nil, user, home, "enable", "orca.service")
-	return orcaUserSystemctl(ctx, nil, user, home, effectiveAction, "orca.service")
+
+	if userSystemdAvailableFn(ctx, nil, user, home) {
+		// Pastikan unit user, launcher, kepemilikan direktori, dan sesi systemd user siap
+		if err := ensureOrcaUserServiceUnit(user, home); err != nil {
+			return fmt.Errorf("gagal menyiapkan unit systemd user orca.service: %w", err)
+		}
+		_ = orcaUserSystemctl(ctx, nil, user, home, "daemon-reload")
+		_ = orcaUserSystemctl(ctx, nil, user, home, "reset-failed", "orca.service")
+		_ = orcaUserSystemctl(ctx, nil, user, home, "enable", "orca.service")
+		if err := orcaUserSystemctl(ctx, nil, user, home, effectiveAction, "orca.service"); err != nil {
+			return err
+		}
+		return verifyOrcaServiceFn(ctx, user, home, false)
+	}
+
+	// Fallback bila user systemd / D-Bus user bus tidak tersedia (mis. server minimal/DietPi)
+	return startOrcaViaSystemUnitFallback(ctx, nil, user, home, effectiveAction)
 }
 
 // downloadFileCtx mengunduh berkas dengan dukungan pembatalan konteks.
@@ -1603,18 +2281,7 @@ func queryUserSystemdEnvironment(ctx context.Context, user, home string) map[str
 	qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	var cmd *exec.Cmd
-	if os.Geteuid() == 0 && user != "" && user != "root" {
-		cmd = exec.CommandContext(qCtx, "runuser", "-u", user, "--", "systemctl", "--user", "show-environment")
-		if home != "" {
-			cmd.Dir = home
-		} else {
-			cmd.Dir = "/"
-		}
-	} else {
-		cmd = exec.CommandContext(qCtx, "systemctl", "--user", "show-environment")
-	}
-	cmd.Env = userSystemctlEnv(user, home)
+	cmd := buildRunAsUserCmd(qCtx, user, home, "systemctl", "--user", "show-environment")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil
@@ -1626,21 +2293,7 @@ func resolveOrcaUserRuntimeDir(user string, envMap map[string]string) string {
 	if v := strings.TrimSpace(envMap["XDG_RUNTIME_DIR"]); v != "" {
 		return v
 	}
-	if user != "" {
-		if u, err := osuser.Lookup(user); err == nil && u.Uid != "" {
-			rt := "/run/user/" + u.Uid
-			if fi, statErr := os.Stat(rt); statErr == nil && fi.IsDir() {
-				return rt
-			}
-		}
-	}
-	if uid := os.Getuid(); uid > 0 {
-		rt := fmt.Sprintf("/run/user/%d", uid)
-		if fi, statErr := os.Stat(rt); statErr == nil && fi.IsDir() {
-			return rt
-		}
-	}
-	return ""
+	return userSystemdRuntimeDir(user)
 }
 
 func resolveOrcaDesktopGUIEnv(ctx context.Context, user, home string) (map[string]string, []string) {

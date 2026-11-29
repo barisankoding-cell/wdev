@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"os"
+	osuser "os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,8 @@ func withIsolatedOrcaHost(t *testing.T) {
 	origAppImg := orcaAppImagePath
 	origGlobalBin := orcaGlobalBinDir
 	origServerDir := orcaServerDir
+	origSysUnitDir := orcaSystemUnitDir
+	origRunUserRoot := orcaRunUserRoot
 	origIsDeb := orcaIsDebianHostFn
 	origSysExists := orcaSystemFileExistsFn
 	origSrvBin := orcaServerBinaryFn
@@ -26,6 +30,9 @@ func withIsolatedOrcaHost(t *testing.T) {
 	origResolveUser := resolveOrcaUserFn
 	origUserUnit := orcaUserUnitExistsFn
 	origSysUnit := orcaSysUnitExistsFn
+	origUserSysd := userSystemdAvailableFn
+	origRuntimeDeps := ensureOrcaRuntimeDepsFn
+	origVerifySvc := verifyOrcaServiceFn
 	origFetch := fetchOrcaReleaseFn
 	origDownload := downloadOrcaFileFn
 	origExtract := extractOrcaDebFn
@@ -39,6 +46,8 @@ func withIsolatedOrcaHost(t *testing.T) {
 		orcaAppImagePath = origAppImg
 		orcaGlobalBinDir = origGlobalBin
 		orcaServerDir = origServerDir
+		orcaSystemUnitDir = origSysUnitDir
+		orcaRunUserRoot = origRunUserRoot
 		orcaIsDebianHostFn = origIsDeb
 		orcaSystemFileExistsFn = origSysExists
 		orcaServerBinaryFn = origSrvBin
@@ -49,6 +58,9 @@ func withIsolatedOrcaHost(t *testing.T) {
 		resolveOrcaUserFn = origResolveUser
 		orcaUserUnitExistsFn = origUserUnit
 		orcaSysUnitExistsFn = origSysUnit
+		userSystemdAvailableFn = origUserSysd
+		ensureOrcaRuntimeDepsFn = origRuntimeDeps
+		verifyOrcaServiceFn = origVerifySvc
 		fetchOrcaReleaseFn = origFetch
 		downloadOrcaFileFn = origDownload
 		extractOrcaDebFn = origExtract
@@ -65,7 +77,10 @@ func withIsolatedOrcaHost(t *testing.T) {
 	orcaAppImagePath = filepath.Join(tmpSys, "lib", "orca-ide", "orca.AppImage")
 	orcaGlobalBinDir = filepath.Join(tmpSys, "bin")
 	orcaServerDir = filepath.Join(tmpSys, "lib", "orca-server")
+	orcaSystemUnitDir = filepath.Join(tmpSys, "etc", "systemd", "system")
+	orcaRunUserRoot = filepath.Join(tmpSys, "run", "user")
 	_ = os.MkdirAll(orcaGlobalBinDir, 0o755)
+	_ = os.MkdirAll(orcaSystemUnitDir, 0o755)
 	orcaIsDebianHostFn = func() bool { return true }
 	orcaSystemFileExistsFn = func(p string) bool {
 		if p == orcaAppImagePath || strings.HasPrefix(p, tmpSys) {
@@ -78,6 +93,9 @@ func withIsolatedOrcaHost(t *testing.T) {
 	orcaDesktopRunningFn = func(context.Context, string) bool { return false }
 	orcaUserUnitExistsFn = func(string) bool { return false }
 	orcaSysUnitExistsFn = func() bool { return false }
+	userSystemdAvailableFn = ensureAndCheckUserSystemd
+	ensureOrcaRuntimeDepsFn = func(context.Context, LogCallback, string) error { return nil }
+	verifyOrcaServiceFn = func(context.Context, string, string, bool) error { return nil }
 	waitOrcaDesktopStartFn = func(context.Context, string, time.Duration) bool { return true }
 	queryUserSystemdEnvFn = func(context.Context, string, string) map[string]string { return nil }
 }
@@ -663,5 +681,314 @@ func TestRelaunchOrcaDesktopPrefersSystemdRunAndFallsBack(t *testing.T) {
 	}
 	if !sdCalled || !detachedCalled {
 		t.Fatalf("expected fallback to detached spawn, got sd=%v detached=%v", sdCalled, detachedCalled)
+	}
+}
+
+func TestUserSystemctlEnvUsesRuntimeDirAndSystemdPrivateSocket(t *testing.T) {
+	withIsolatedOrcaHost(t)
+	cur, err := osuser.Current()
+	if err != nil {
+		t.Skipf("os/user.Current unavailable: %v", err)
+	}
+	rtDir := filepath.Join(orcaRunUserRoot, cur.Uid)
+	if err := os.MkdirAll(filepath.Join(rtDir, "systemd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rtDir, "systemd", "private"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+
+	if !hasUserSystemdSocket(userSystemdRuntimeDir(cur.Username)) {
+		t.Fatal("expected hasUserSystemdSocket=true when systemd/private exists without dbus bus")
+	}
+
+	env := userSystemctlEnv(cur.Username, cur.HomeDir)
+	if !slices.Contains(env, "XDG_RUNTIME_DIR="+rtDir) {
+		t.Fatalf("expected XDG_RUNTIME_DIR=%s in env: %v", rtDir, env)
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "DBUS_SESSION_BUS_ADDRESS=") {
+			t.Fatalf("did not expect DBUS_SESSION_BUS_ADDRESS without bus socket, got %s", kv)
+		}
+	}
+
+	// Tambahkan socket bus D-Bus dan pastikan DBUS_SESSION_BUS_ADDRESS ikut disetel
+	busPath := filepath.Join(rtDir, "bus")
+	if err := os.WriteFile(busPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envWithBus := userSystemctlEnv("", cur.HomeDir)
+	if uidNum, convErr := strconv.Atoi(cur.Uid); convErr == nil && uidNum > 0 {
+		if !slices.Contains(envWithBus, "DBUS_SESSION_BUS_ADDRESS=unix:path="+busPath) {
+			t.Fatalf("expected DBUS_SESSION_BUS_ADDRESS=unix:path=%s in env: %v", busPath, envWithBus)
+		}
+	}
+}
+
+func TestControlOrcaServiceFallsBackToSystemUnitWhenUserSystemdUnavailable(t *testing.T) {
+	withIsolatedOrcaHost(t)
+	home := t.TempDir()
+	writeFakeOrcaUserInstall(t, home, "1.4.274")
+
+	// Simulasikan unit user lama yang tertinggal dari kegagalan sebelumnya
+	staleUserUnit := filepath.Join(home, ".config", "systemd", "user", "orca.service")
+	if err := os.MkdirAll(filepath.Dir(staleUserUnit), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleUserUnit, []byte("[Unit]\nDescription=stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeBin := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "systemctl.log")
+	systemctlScript := "#!/bin/sh\necho \"$*\" >> " + strconv.Quote(logPath) + "\nexit 0\n"
+	sudoScript := "#!/bin/sh\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "systemctl"), []byte(systemctlScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, "sudo"), []byte(sudoScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	resolveOrcaUserFn = func() (string, string) { return "tester", home }
+	userSystemdAvailableFn = func(context.Context, LogCallback, string, string) bool { return false }
+
+	if err := ControlOrcaService(context.Background(), "start"); err != nil {
+		t.Fatalf("ControlOrcaService fallback error: %v", err)
+	}
+
+	sysUnitPath := filepath.Join(orcaSystemUnitDir, "orca.service")
+	unitBytes, err := os.ReadFile(sysUnitPath)
+	if err != nil {
+		t.Fatalf("expected fallback system unit at %s: %v", sysUnitPath, err)
+	}
+	unitStr := string(unitBytes)
+	for _, want := range []string{
+		"User=tester",
+		"WorkingDirectory=" + home,
+		`Environment="HOME=` + home + `"`,
+		"ExecStart=" + filepath.Join(home, ".local", "bin", "orca-ide") + " serve --supervise --force",
+		"WantedBy=multi-user.target",
+	} {
+		if !strings.Contains(unitStr, want) {
+			t.Fatalf("system unit missing %q:\n%s", want, unitStr)
+		}
+	}
+	if _, statErr := os.Stat(staleUserUnit); !os.IsNotExist(statErr) {
+		t.Fatalf("expected stale user unit %s removed on fallback, err=%v", staleUserUnit, statErr)
+	}
+
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("failed reading systemctl log: %v", err)
+	}
+	logLines := strings.Split(strings.TrimSpace(string(logBytes)), "\n")
+	wantCalls := []string{
+		"daemon-reload",
+		"reset-failed orca.service",
+		"enable orca.service",
+		"start orca.service",
+	}
+	if !slices.Equal(logLines, wantCalls) {
+		t.Fatalf("systemctl calls = %v, want %v", logLines, wantCalls)
+	}
+}
+
+func TestApplyOrcaModeHeadlessPrefersUserUnitWhenUserSystemdAvailable(t *testing.T) {
+	withIsolatedOrcaHost(t)
+	home := t.TempDir()
+	writeFakeOrcaUserInstall(t, home, "1.4.274")
+
+	fakeBin := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "systemctl.log")
+	systemctlScript := "#!/bin/sh\necho \"$*\" >> " + strconv.Quote(logPath) + "\nexit 0\n"
+	runuserScript := "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--\" ]; then shift; break; fi\n  shift\ndone\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "systemctl"), []byte(systemctlScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, "runuser"), []byte(runuserScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	userSystemdAvailableFn = func(context.Context, LogCallback, string, string) bool { return true }
+
+	if err := applyOrcaMode(context.Background(), nil, "", home, "headless"); err != nil {
+		t.Fatalf("applyOrcaMode error: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", "orca.service")); err != nil {
+		t.Fatalf("expected user orca.service created: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(orcaSystemUnitDir, "orca.service")); !os.IsNotExist(err) {
+		t.Fatalf("did not expect system unit created when user systemd is available, err=%v", err)
+	}
+
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("failed reading systemctl log: %v", err)
+	}
+	logStr := string(logBytes)
+	for _, want := range []string{
+		"--user daemon-reload",
+		"--user enable orca.service",
+		"--user restart orca.service",
+		"--user enable --now orca-update.timer",
+	} {
+		if !strings.Contains(logStr, want) {
+			t.Fatalf("expected %q in systemctl log:\n%s", want, logStr)
+		}
+	}
+}
+
+func TestParseMissingSharedLibsAndResolvePackages(t *testing.T) {
+	if got := parseMissingSharedLibs("not a dynamic executable\n"); len(got) != 0 {
+		t.Fatalf("expected empty for non-dynamic executable, got %v", got)
+	}
+
+	lddSample := `	linux-vdso.so.1 (0x00007f)
+	libglib-2.0.so.0 => not found
+	libgobject-2.0.so.0 => not found
+	libgtk-3.so.0 => not found
+	libdbus-1.so.3 => /lib/x86_64-linux-gnu/libdbus-1.so.3 (0x00007f)
+	libasound.so.2 => not found
+	libatspi.so.0 => not found
+`
+	missing := parseMissingSharedLibs(lddSample)
+	wantLibs := []string{"libglib-2.0.so.0", "libgobject-2.0.so.0", "libgtk-3.so.0", "libasound.so.2", "libatspi.so.0"}
+	if !slices.Equal(missing, wantLibs) {
+		t.Fatalf("missing = %v, want %v", missing, wantLibs)
+	}
+
+	aptOut := `libglib2.0-0:
+  Installed: (none)
+  Candidate: (none)
+libglib2.0-0t64:
+  Installed: (none)
+  Candidate: 2.84.4-3~deb13u5
+libgtk-3-0:
+  Installed: (none)
+  Candidate: (none)
+libgtk-3-0t64:
+  Installed: (none)
+  Candidate: 3.24.49-3
+libasound2:
+  Installed: (none)
+  Candidate: 1.2.8-1
+libatspi2.0-0t64:
+  Installed: (none)
+  Candidate: 2.56.2-1
+`
+	avail := parseAptPolicyCandidates(aptOut)
+	pkgs := resolveOrcaSharedLibPackages(missing, avail)
+	wantPkgs := []string{"libglib2.0-0t64", "libgtk-3-0t64", "libasound2", "libatspi2.0-0t64"}
+	if !slices.Equal(pkgs, wantPkgs) {
+		t.Fatalf("resolved pkgs = %v, want %v", pkgs, wantPkgs)
+	}
+}
+
+func TestVerifyOrcaServiceStartedDetectsImmediateCrash(t *testing.T) {
+	withIsolatedOrcaHost(t)
+	fakeBin := t.TempDir()
+	systemctlScript := `#!/bin/sh
+if [ "$1" = "show" ] || [ "$1" = "-n" ]; then
+  echo "ActiveState=activating"
+  echo "SubState=auto-restart"
+  echo "ExecMainStatus=127"
+  exit 0
+fi
+exit 0
+`
+	journalScript := `#!/bin/sh
+echo "orca-ide: error while loading shared libraries: libglib-2.0.so.0: cannot open shared object file"
+`
+	sudoScript := "#!/bin/sh\nif [ \"$1\" = \"-n\" ]; then shift; fi\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "systemctl"), []byte(systemctlScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, "journalctl"), []byte(journalScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, "sudo"), []byte(sudoScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	err := verifyOrcaServiceStarted(context.Background(), "", "", true)
+	if err == nil {
+		t.Fatal("expected error when orca.service enters auto-restart with exit 127")
+	}
+	for _, want := range []string{"auto-restart", "exit=127", "libglib-2.0.so.0"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q missing %q", err.Error(), want)
+		}
+	}
+}
+
+func TestVerifyOrcaServiceStartedSucceedsWhenRunning(t *testing.T) {
+	withIsolatedOrcaHost(t)
+	fakeBin := t.TempDir()
+	systemctlScript := `#!/bin/sh
+echo "ActiveState=active"
+echo "SubState=running"
+echo "ExecMainStatus=0"
+`
+	sudoScript := "#!/bin/sh\nif [ \"$1\" = \"-n\" ]; then shift; fi\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "systemctl"), []byte(systemctlScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, "sudo"), []byte(sudoScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if err := verifyOrcaServiceStarted(context.Background(), "", "", true); err != nil {
+		t.Fatalf("expected nil when orca.service stays active/running, got: %v", err)
+	}
+}
+
+func TestControlOrcaServiceSystemUnitRunsRuntimeDepsAndVerifies(t *testing.T) {
+	withIsolatedOrcaHost(t)
+	home := t.TempDir()
+	writeFakeOrcaUserInstall(t, home, "1.4.274")
+
+	fakeBin := t.TempDir()
+	systemctlScript := "#!/bin/sh\nexit 0\n"
+	sudoScript := "#!/bin/sh\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "systemctl"), []byte(systemctlScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, "sudo"), []byte(sudoScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	resolveOrcaUserFn = func() (string, string) { return "tester", home }
+	orcaSysUnitExistsFn = func() bool { return true }
+
+	depsCalled := false
+	verifyCalled := false
+	ensureOrcaRuntimeDepsFn = func(_ context.Context, _ LogCallback, gotHome string) error {
+		if gotHome != home {
+			t.Fatalf("runtime deps home = %q, want %q", gotHome, home)
+		}
+		depsCalled = true
+		return nil
+	}
+	verifyOrcaServiceFn = func(_ context.Context, _ string, _ string, isSys bool) error {
+		if !isSys {
+			t.Fatal("expected isSystemUnit=true")
+		}
+		verifyCalled = true
+		return nil
+	}
+
+	if err := ControlOrcaService(context.Background(), "start"); err != nil {
+		t.Fatalf("ControlOrcaService error: %v", err)
+	}
+	if !depsCalled || !verifyCalled {
+		t.Fatalf("expected depsCalled && verifyCalled, got deps=%v verify=%v", depsCalled, verifyCalled)
 	}
 }
