@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,27 +48,23 @@ type InspectResult struct {
 	OwnerUser          string            `json:"owner_user,omitempty"`
 }
 
-// canonicalToolDirs mencerminkan direktori instalasi toolchain resmi wdev.
-var canonicalToolDirs = []string{
-	"/usr/local/bin",
-	"/usr/local/go/bin",
-	"/usr/local/cargo/bin",
-	"/usr/local/lib/nodejs/current/bin",
-	"/usr/bin",
-	"/bin",
-}
-
 // FindTool mencari binary toolchain dengan memprioritaskan direktori instalasi wdev.
 func FindTool(names ...string) string {
-	for _, name := range names {
-		for _, dir := range canonicalToolDirs {
-			candidate := filepath.Join(dir, name)
-			if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
-				return candidate
+	dirs := canonicalToolDirs()
+	for _, raw := range names {
+		candidates := toolNameCandidates(raw)
+		for _, name := range candidates {
+			for _, dir := range dirs {
+				candidate := filepath.Join(dir, name)
+				if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+					return candidate
+				}
 			}
 		}
-		if p, err := exec.LookPath(name); err == nil {
-			return p
+		for _, name := range candidates {
+			if p, err := exec.LookPath(name); err == nil {
+				return p
+			}
 		}
 	}
 	return ""
@@ -249,18 +246,26 @@ func inspectGoProject(dir string, res *InspectResult) {
 			if len(cmdDirs) > 0 {
 				targetPkg = "./cmd/" + cmdDirs[0]
 				for _, name := range cmdDirs {
+					outBin := fmt.Sprintf("./bin/%s", name)
+					if runtime.GOOS == "windows" {
+						outBin = fmt.Sprintf(`.\bin\%s.exe`, name)
+					}
 					res.Candidates = append(res.Candidates, ScriptCandidate{
 						Label:        fmt.Sprintf("Build ./cmd/%s", name),
-						BuildCommand: fmt.Sprintf("go build -o ./bin/%s ./cmd/%s", name, name),
-						StartCommand: fmt.Sprintf("./bin/%s", name),
+						BuildCommand: fmt.Sprintf("go build -o %s ./cmd/%s", outBin, name),
+						StartCommand: outBin,
 					})
 				}
 			}
 		}
 	}
 
-	res.RecommendedBuild = fmt.Sprintf("go build -o ./bin/app %s", targetPkg)
-	res.RecommendedStart = "./bin/app"
+	appBin := "./bin/app"
+	if runtime.GOOS == "windows" {
+		appBin = `.\bin\app.exe`
+	}
+	res.RecommendedBuild = fmt.Sprintf("go build -o %s %s", appBin, targetPkg)
+	res.RecommendedStart = appBin
 	if len(res.Candidates) == 0 {
 		res.Candidates = append(res.Candidates, ScriptCandidate{
 			Label:        "Go Build Binary",
@@ -285,7 +290,11 @@ func inspectRustProject(dir string, res *InspectResult) {
 	}
 
 	res.RecommendedBuild = "cargo build --release"
-	res.RecommendedStart = "./target/release/" + pkgName
+	if runtime.GOOS == "windows" {
+		res.RecommendedStart = `.\target\release\` + pkgName + ".exe"
+	} else {
+		res.RecommendedStart = "./target/release/" + pkgName
+	}
 	res.Candidates = append(res.Candidates,
 		ScriptCandidate{
 			Label:        "Release Binary (cargo build --release)",

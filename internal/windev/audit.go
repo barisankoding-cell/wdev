@@ -344,7 +344,7 @@ func (e *Engine) auditToolchainWith(
 		}
 	}
 
-	// 4. Inspect Registry environment variables pointing outside wdev
+	// 4. Inspect Registry environment variables pointing outside wdev or missing/drifted
 	if checkRegistryAndWinget {
 		desiredVars := desiredUserEnvVars(e.paths)
 		desiredMap := make(map[string]string, len(desiredVars))
@@ -354,12 +354,29 @@ func (e *Engine) auditToolchainWith(
 		checkedEnvNames := []string{"GOROOT", "CARGO_HOME", "RUSTUP_HOME", "FLUTTER_ROOT", "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME", "NODE_HOME", "BUN_INSTALL", "CAROOT", "PYTHONHOME"}
 		for _, name := range checkedEnvNames {
 			uVal := readRegistryEnvValue(registry.CURRENT_USER, "Environment", name)
+			want, hasWant := desiredMap[strings.ToUpper(name)]
 			if uVal != "" && !e.paths.isCanonicalWdevPath(uVal) {
 				findings = append(findings, AuditFinding{
 					Severity: AuditWarn,
 					Kind:     "foreign-env",
 					Tool:     name,
 					Detail:   fmt.Sprintf("HKCU\\%s menunjuk ke luar wdev (%s)", name, uVal),
+					Fixable:  true,
+				})
+			} else if hasWant && uVal == "" {
+				findings = append(findings, AuditFinding{
+					Severity: AuditWarn,
+					Kind:     "missing-env",
+					Tool:     name,
+					Detail:   fmt.Sprintf("HKCU\\%s belum disetel (rekomendasi %s)", name, want),
+					Fixable:  true,
+				})
+			} else if hasWant && !strings.EqualFold(filepath.Clean(uVal), filepath.Clean(want)) {
+				findings = append(findings, AuditFinding{
+					Severity: AuditWarn,
+					Kind:     "drift-env",
+					Tool:     name,
+					Detail:   fmt.Sprintf("HKCU\\%s saat ini %s, rekomendasi %s", name, uVal, want),
 					Fixable:  true,
 				})
 			}
@@ -375,7 +392,7 @@ func (e *Engine) auditToolchainWith(
 			}
 		}
 
-		// 5. Foreign & duplicate PATH entries in HKCU\Environment
+		// 5. Foreign, duplicate, & missing PATH entries in HKCU\Environment
 		seenPath := make(map[string]int)
 		for _, entry := range userPath {
 			clean := filepath.Clean(entry)
@@ -402,6 +419,18 @@ func (e *Engine) auditToolchainWith(
 				})
 			}
 		}
+		for _, dp := range desiredUserPathDirs(e.paths) {
+			if seenPath[strings.ToLower(filepath.Clean(dp))] == 0 {
+				findings = append(findings, AuditFinding{
+					Severity: AuditWarn,
+					Kind:     "path-missing",
+					Tool:     "PATH",
+					Detail:   "entri User PATH belum mencakup " + dp,
+					Fixable:  true,
+					Paths:    []string{dp},
+				})
+			}
+		}
 
 		// 6. Optional WinGet package check for clean MSI uninstall
 		if wingetBin := e.paths.FindTool("winget"); wingetBin != "" {
@@ -416,6 +445,17 @@ func (e *Engine) auditToolchainWith(
 				})
 			}
 		}
+	}
+
+	// 7. Verify canonical rustup installation has an active/default toolchain configured
+	if _, needsDefault := e.rustupNeedsDefaultToolchain(ctx, ""); needsDefault {
+		findings = append(findings, AuditFinding{
+			Severity: AuditWarn,
+			Kind:     "rustup-no-default",
+			Tool:     "rust",
+			Detail:   "rustup terpasang tanpa default toolchain aktif di " + filepath.Join(e.paths.ToolsDir, "rustup"),
+			Fixable:  true,
+		})
 	}
 
 	if len(findings) == 0 {
@@ -551,19 +591,31 @@ func (e *Engine) RepairToolchain(ctx context.Context, cb LogCallback, findings [
 			}
 		}
 	}
-	if err := cleanUserRegistryForeignToolchain(e.paths, foreignPathSet, cb); err != nil {
-		cb(fmt.Sprintf("  [!] Gagal membersihkan HKCU\\Environment: %v", err))
-	}
-	if config.IsRoot() {
-		if err := cleanSystemRegistryForeignToolchain(e.paths, foreignPathSet, cb); err != nil {
-			cb(fmt.Sprintf("  [!] Gagal membersihkan HKLM\\Environment: %v", err))
+	if !e.skipUserEnvSync {
+		if err := cleanUserRegistryForeignToolchain(e.paths, foreignPathSet, cb); err != nil {
+			cb(fmt.Sprintf("  [!] Gagal membersihkan HKCU\\Environment: %v", err))
+		}
+		if config.IsRoot() {
+			if err := cleanSystemRegistryForeignToolchain(e.paths, foreignPathSet, cb); err != nil {
+				cb(fmt.Sprintf("  [!] Gagal membersihkan HKLM\\Environment: %v", err))
+			}
+		}
+
+		// 5. Re-sync canonical wdev environment variables and PATH order
+		cb("==> Menyelaraskan ulang HKCU\\Environment agar seluruhnya berasal dari wdev...")
+		if _, err := SyncUserEnv(e.paths); err != nil {
+			return err
 		}
 	}
 
-	// 5. Re-sync canonical wdev environment variables and PATH order
-	cb("==> Menyelaraskan ulang HKCU\\Environment agar seluruhnya berasal dari wdev...")
-	if _, err := SyncUserEnv(e.paths); err != nil {
-		return err
+	// 6. Ensure canonical rustup default toolchain if rustup exists without active default
+	for _, f := range findings {
+		if f.Kind == "rustup-no-default" {
+			if err := e.ensureRustDefaultToolchain(ctx, cb, ""); err != nil {
+				return err
+			}
+			break
+		}
 	}
 	cb("✓ Pembersihan & sinkronisasi toolchain wdev selesai.")
 	return nil

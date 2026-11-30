@@ -344,7 +344,12 @@ func (e *Engine) GetToolchainStatuses(forceRefresh bool) []ToolchainStatus {
 		}
 	}
 	composerVer := probe(e.paths.FindTool("composer"), "--version")
-	rustVer := probe(e.paths.FindTool("rustc"), "--version")
+	rustBin := e.paths.FindTool("rustc")
+	rustVer := probe(rustBin, "--version")
+	rustExtra := ""
+	if rustVer == "" && e.paths.FindTool("rustup") != "" {
+		rustExtra = "rustup ditemukan tanpa toolchain default aktif; klik Pasang atau jalankan audit --fix"
+	}
 	javaVer := e.ActiveJavaVersion()
 	if javaVer == "" {
 		javaVer = probe(e.paths.FindTool("java"), "-version")
@@ -382,7 +387,7 @@ func (e *Engine) GetToolchainStatuses(forceRefresh bool) []ToolchainStatus {
 		{ID: "php", Name: "PHP + FastCGI", Category: "runtime", Description: "PHP NTS Windows + php-cgi.exe", Installed: phpVer != "", InstalledVersion: phpVer, LatestVersion: phpLatest, HasUpdate: hasNewerVersion(phpVer, phpLatest), InstallComponent: "php", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("php"), defaultPHPVersions...)},
 		{ID: "python", Name: "Python", Category: "language", Description: "Interpreter & runtime Python (pip & venv)", Installed: pyVer != "", InstalledVersion: pyVer, LatestVersion: pyLatest, HasUpdate: hasNewerVersion(pyVer, pyLatest), InstallComponent: "python", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("python"), pyDefaults...)},
 		{ID: "composer", Name: "Composer", Category: "package", Description: "Dependency manager PHP", Installed: composerVer != "", InstalledVersion: composerVer, InstallComponent: "composer"},
-		{ID: "rust", Name: "Rust (rustup & cargo)", Category: "language", Description: "Toolchain Rust & Cargo", Installed: rustVer != "", InstalledVersion: rustVer, InstallComponent: "rust"},
+		{ID: "rust", Name: "Rust (rustup & cargo)", Category: "language", Description: "Toolchain Rust & Cargo", Installed: rustVer != "", InstalledVersion: rustVer, ExtraInfo: rustExtra, InstallComponent: "rust"},
 		{ID: "java", Name: "OpenJDK (Temurin)", Category: "runtime", Description: "JDK & runtime Java", Installed: javaVer != "", InstalledVersion: javaVer, InstallComponent: "java", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("java"), defaultJavaVersions...)},
 		{ID: "bun", Name: "Bun", Category: "runtime", Description: "All-in-one JS/TS runtime", Installed: bunVer != "", InstalledVersion: bunVer, LatestVersion: latest["bun"], HasUpdate: hasNewerVersion(bunVer, latest["bun"]), InstallComponent: "bun"},
 		{ID: "flutter", Name: "Flutter SDK", Category: "mobile", Description: "Framework UI lintas platform", Installed: flutterVer != "", InstalledVersion: flutterVer, InstallComponent: "flutter"},
@@ -477,7 +482,7 @@ func (e *Engine) InstallComponent(ctx context.Context, cb LogCallback, component
 				return err
 			}
 		}
-		_, _ = SyncUserEnv(e.paths)
+		e.syncUserEnv()
 		return nil
 	case "full-dev":
 		for _, fn := range []func() error{
@@ -495,7 +500,7 @@ func (e *Engine) InstallComponent(ctx context.Context, cb LogCallback, component
 				return err
 			}
 		}
-		_, _ = SyncUserEnv(e.paths)
+		e.syncUserEnv()
 		return nil
 	default:
 		return fmt.Errorf("komponen tidak didukung di Windows Dev Edition: %s", component)
@@ -580,7 +585,7 @@ func (e *Engine) installGo(ctx context.Context, cb LogCallback, ver string) erro
 	if err := CreateJunction(filepath.Join(goBase, "current"), dst); err != nil {
 		return err
 	}
-	_, _ = SyncUserEnv(e.paths)
+	e.syncUserEnv()
 	cb("✓ Go " + ver + " berhasil dipasang & diaktifkan di " + dst)
 	return nil
 }
@@ -638,7 +643,7 @@ func (e *Engine) installNode(ctx context.Context, cb LogCallback, ver string) er
 	if err := CreateJunction(filepath.Join(e.paths.ToolsDir, "node", "current"), dst); err != nil {
 		return err
 	}
-	_, _ = SyncUserEnv(e.paths)
+	e.syncUserEnv()
 	cb("✓ Node.js v" + ver + " berhasil dipasang & diaktifkan")
 	return nil
 }
@@ -723,7 +728,7 @@ func (e *Engine) installPHP(ctx context.Context, cb LogCallback, ver string) err
 		return err
 	}
 	_, _ = e.EnsurePHPCGIRunning(majorMinor)
-	_, _ = SyncUserEnv(e.paths)
+	e.syncUserEnv()
 	cb("✓ PHP " + resolvedVer + " berhasil dipasang di " + dst)
 	return nil
 }
@@ -857,9 +862,7 @@ func (e *Engine) installPythonArchive(ctx context.Context, cb LogCallback, nupkg
 	if err := CreateJunction(filepath.Join(pyBase, "current"), dst); err != nil {
 		return err
 	}
-	if strings.TrimSpace(os.Getenv("WDEV_WIN_ROOT")) == "" {
-		_, _ = SyncUserEnv(e.paths)
-	}
+	e.syncUserEnv()
 	cb("✓ Python " + resolvedVer + " berhasil dipasang & diaktifkan di " + dst)
 	return nil
 }
@@ -982,7 +985,7 @@ func (e *Engine) installJava(ctx context.Context, cb LogCallback, ver string) er
 	if err := CreateJunction(filepath.Join(e.paths.ToolsDir, "java", "current"), dst); err != nil {
 		return err
 	}
-	_, _ = SyncUserEnv(e.paths)
+	e.syncUserEnv()
 	cb("✓ OpenJDK " + ver + " berhasil dipasang")
 	return nil
 }
@@ -1005,16 +1008,100 @@ func (e *Engine) installBun(ctx context.Context, cb LogCallback) error {
 	if err := moveDir(filepath.Join(tmpExt, "bun-windows-x64"), dst); err != nil {
 		return err
 	}
-	_, _ = SyncUserEnv(e.paths)
+	e.syncUserEnv()
 	cb("✓ Bun berhasil dipasang di " + dst)
 	return nil
 }
 
+func (e *Engine) rustCanonicalEnv() []string {
+	base := withoutEnvKeys(os.Environ(), "RUSTUP_TOOLCHAIN")
+	overrides := canonicalProcessEnvMap(e.paths)
+	cargoHome := filepath.Join(e.paths.ToolsDir, "cargo")
+	rustupHome := filepath.Join(e.paths.ToolsDir, "rustup")
+	if dirExists(cargoHome) {
+		overrides["CARGO_HOME"] = cargoHome
+		overrides["RUSTUP_HOME"] = rustupHome
+	}
+	if merged := mergeProcessPath(e.paths, os.Getenv("PATH")); merged != "" {
+		overrides["PATH"] = merged
+	}
+	return withEnvOverrides(base, overrides)
+}
+
+func (e *Engine) rustupNeedsDefaultToolchain(ctx context.Context, workDir string) (string, bool) {
+	rustupBin := e.paths.FindTool("rustup")
+	if rustupBin == "" || !e.paths.isCanonicalWdevPath(rustupBin) {
+		return "", false
+	}
+	cmd := exec.CommandContext(ctx, rustupBin, "show", "active-toolchain")
+	if strings.TrimSpace(workDir) != "" {
+		cmd.Dir = workDir
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.Env = e.rustCanonicalEnv()
+	out, err := cmd.CombinedOutput()
+	if err == nil && strings.TrimSpace(string(out)) != "" {
+		return rustupBin, false
+	}
+	msg := strings.ToLower(string(out))
+	if strings.Contains(msg, "no default") || strings.Contains(msg, "no active toolchain") {
+		return rustupBin, true
+	}
+	listCmd := exec.CommandContext(ctx, rustupBin, "toolchain", "list")
+	listCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	listCmd.Env = e.rustCanonicalEnv()
+	listOut, _ := listCmd.CombinedOutput()
+	listLower := strings.ToLower(string(listOut))
+	if strings.TrimSpace(listLower) == "" || strings.Contains(listLower, "no installed toolchains") || strings.Contains(listLower, "no default") {
+		return rustupBin, true
+	}
+	return rustupBin, false
+}
+
+func (e *Engine) ensureRustDefaultToolchain(ctx context.Context, cb LogCallback, workDir string) error {
+	if cb == nil {
+		cb = func(string) {}
+	}
+	rustupBin, needsDefault := e.rustupNeedsDefaultToolchain(ctx, workDir)
+	if !needsDefault {
+		return nil
+	}
+	rustupHome := filepath.Join(e.paths.ToolsDir, "rustup")
+	_ = os.MkdirAll(rustupHome, 0755)
+	cb("==> Mengonfigurasi default toolchain Rust (rustup default stable) di " + rustupHome + "...")
+	cmd := exec.CommandContext(ctx, rustupBin, "default", "stable")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.Env = e.rustCanonicalEnv()
+	out, err := cmd.CombinedOutput()
+	for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(line) != "" {
+			cb("  " + line)
+		}
+	}
+	removeEmptyStrayDotRustup()
+	if err != nil {
+		return fmt.Errorf("rustup default stable gagal: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	cb("✓ Default toolchain Rust (stable) berhasil diatur")
+	return nil
+}
+
+func removeEmptyStrayDotRustup() {
+	if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+		// Remove empty stray ~/.rustup directory if created before RUSTUP_HOME was applied (never deletes non-empty user dir).
+		_ = os.Remove(filepath.Join(home, ".rustup"))
+	}
+}
+
 func (e *Engine) installRust(ctx context.Context, cb LogCallback) error {
 	cb("==> Mengunduh & memasang Rust via rustup-init.exe...")
+	arch := "x86_64"
+	if runtime.GOARCH == "arm64" {
+		arch = "aarch64"
+	}
 	initExe := filepath.Join(os.TempDir(), fmt.Sprintf("rustup-init-%d.exe", time.Now().UnixNano()))
 	defer os.Remove(initExe)
-	if err := downloadFile(ctx, "https://win.rustup.rs/x86_64", initExe); err != nil {
+	if err := downloadFile(ctx, "https://win.rustup.rs/"+arch, initExe); err != nil {
 		return err
 	}
 	cargoHome := filepath.Join(e.paths.ToolsDir, "cargo")
@@ -1022,9 +1109,9 @@ func (e *Engine) installRust(ctx context.Context, cb LogCallback) error {
 	_ = os.MkdirAll(cargoHome, 0755)
 	_ = os.MkdirAll(rustupHome, 0755)
 
-	cmd := exec.CommandContext(ctx, initExe, "-y", "--no-modify-path")
+	cmd := exec.CommandContext(ctx, initExe, "-y", "--no-modify-path", "--default-toolchain", "stable")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	cmd.Env = withEnvOverrides(os.Environ(), map[string]string{
+	cmd.Env = withEnvOverrides(withoutEnvKeys(os.Environ(), "RUSTUP_TOOLCHAIN"), map[string]string{
 		"CARGO_HOME":  cargoHome,
 		"RUSTUP_HOME": rustupHome,
 	})
@@ -1032,13 +1119,20 @@ func (e *Engine) installRust(ctx context.Context, cb LogCallback) error {
 	if err != nil {
 		return fmt.Errorf("rustup-init gagal: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
-	if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
-		// Remove empty stray ~/.rustup directory if created before RUSTUP_HOME was applied (never deletes non-empty user dir).
-		_ = os.Remove(filepath.Join(home, ".rustup"))
+	if err := e.ensureRustDefaultToolchain(ctx, cb, ""); err != nil {
+		return err
 	}
-	ApplyProcessEnv(e.paths)
-	_, _ = SyncUserEnv(e.paths)
-	cb("✓ Rust & Cargo berhasil dipasang")
+	removeEmptyStrayDotRustup()
+	if !e.skipUserEnvSync {
+		ApplyProcessEnv(e.paths)
+	}
+	e.syncUserEnv()
+	if rustcBin := e.paths.FindTool("rustc"); rustcBin != "" {
+		if verOut, vErr := e.runCanonicalCmd(rustcBin, "--version"); vErr == nil && verOut != "" {
+			cb("  ✓ " + verOut)
+		}
+	}
+	cb("✓ Rust & Cargo berhasil dipasang (CARGO_HOME=" + cargoHome + ", RUSTUP_HOME=" + rustupHome + ")")
 	return nil
 }
 
@@ -1086,7 +1180,7 @@ func (e *Engine) installFlutter(ctx context.Context, cb LogCallback) error {
 	if err := moveDir(filepath.Join(tmpExt, "flutter"), dst); err != nil {
 		return err
 	}
-	_, _ = SyncUserEnv(e.paths)
+	e.syncUserEnv()
 	cb("✓ Flutter " + ver + " berhasil dipasang di " + dst)
 	return nil
 }
@@ -1109,7 +1203,7 @@ func (e *Engine) installAndroidSDK(ctx context.Context, cb LogCallback) error {
 	if err := moveDir(filepath.Join(tmpExt, "cmdline-tools"), dst); err != nil {
 		return err
 	}
-	_, _ = SyncUserEnv(e.paths)
+	e.syncUserEnv()
 	cb("✓ Android SDK cmdline-tools terpasang di " + dst)
 	return nil
 }
@@ -1144,7 +1238,7 @@ func (e *Engine) installNginx(ctx context.Context, cb LogCallback, ver string) e
 		return err
 	}
 	_ = e.ReloadOrStartNginx()
-	_, _ = SyncUserEnv(e.paths)
+	e.syncUserEnv()
 	cb("✓ Nginx " + ver + " berhasil dipasang di " + e.paths.NginxDir)
 	return nil
 }
@@ -1214,7 +1308,7 @@ func (e *Engine) installMkcert(ctx context.Context, cb LogCallback) error {
 	}
 
 	ApplyProcessEnv(e.paths)
-	_, _ = SyncUserEnv(e.paths)
+	e.syncUserEnv()
 	return nil
 }
 
@@ -1263,7 +1357,7 @@ func (e *Engine) installCloudflared(ctx context.Context, cb LogCallback) error {
 	if err := downloadFile(ctx, url, dst); err != nil {
 		return err
 	}
-	_, _ = SyncUserEnv(e.paths)
+	e.syncUserEnv()
 	cb("✓ cloudflared.exe berhasil dipasang di " + dst)
 	return nil
 }
@@ -1314,7 +1408,7 @@ func (e *Engine) installPostgres(ctx context.Context, cb LogCallback, ver string
 		return err
 	}
 	_ = e.StartPostgres(major)
-	_, _ = SyncUserEnv(e.paths)
+	e.syncUserEnv()
 	cb("✓ PostgreSQL " + major + " berhasil dipasang & diinisialisasi")
 	return nil
 }
@@ -1364,7 +1458,7 @@ func (e *Engine) installRedis(ctx context.Context, cb LogCallback) error {
 	}
 	_ = e.EnsureRedisConf()
 	_ = e.StartRedis()
-	_, _ = SyncUserEnv(e.paths)
+	e.syncUserEnv()
 	cb("✓ Redis " + ver + " berhasil dipasang di " + dst)
 	return nil
 }

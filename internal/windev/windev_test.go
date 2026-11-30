@@ -54,6 +54,7 @@ func newTestEngine(t *testing.T) *Engine {
 
 	run := runner.New(st)
 	eng := NewEngine(cfg, st, run)
+	eng.skipUserEnvSync = true
 	t.Cleanup(func() { eng.Close() })
 	return eng
 }
@@ -984,5 +985,120 @@ func TestCloudflareStatusNoRecursionAndExposeDeferred(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"exposures":[]`) {
 		t.Fatalf("expected normalized empty exposures slice, got %s", rec.Body.String())
+	}
+}
+
+func TestBuildAndStartAppInjectsCanonicalRustupEnvAndNormalizesWinPath(t *testing.T) {
+	eng := newTestEngine(t)
+
+	cargoDir := filepath.Join(eng.paths.ToolsDir, "cargo")
+	cargoBinDir := filepath.Join(cargoDir, "bin")
+	rustupDir := filepath.Join(eng.paths.ToolsDir, "rustup")
+	if err := os.MkdirAll(cargoBinDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rustupDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	marker := filepath.Join(rustupDir, "default-configured.txt")
+	rustupBat := filepath.Join(cargoBinDir, "rustup.bat")
+	rustupScript := "@echo off\r\n" +
+		"if \"%1\"==\"show\" (\r\n" +
+		"  if exist \"" + marker + "\" (\r\n" +
+		"    echo stable-x86_64-pc-windows-msvc ^(default^)\r\n" +
+		"    exit /b 0\r\n" +
+		"  )\r\n" +
+		"  echo error: rustup could not choose a version of cargo to run, because one wasn't specified explicitly, and no default is configured.\r\n" +
+		"  exit /b 1\r\n" +
+		")\r\n" +
+		"if \"%1\"==\"default\" (\r\n" +
+		"  echo %2> \"" + marker + "\"\r\n" +
+		"  echo info: default toolchain set to '%2'\r\n" +
+		"  exit /b 0\r\n" +
+		")\r\n" +
+		"exit /b 0\r\n"
+	if err := os.WriteFile(rustupBat, []byte(rustupScript), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cargoBat := filepath.Join(cargoBinDir, "cargo.bat")
+	cargoScript := "@echo off\r\n" +
+		"if not exist \"" + marker + "\" (\r\n" +
+		"  echo error: no default toolchain configured\r\n" +
+		"  exit /b 1\r\n" +
+		")\r\n" +
+		"echo CARGO_HOME=%CARGO_HOME%\r\n" +
+		"echo RUSTUP_HOME=%RUSTUP_HOME%\r\n" +
+		"echo PORT=%PORT%\r\n" +
+		"echo APP_TOKEN=%APP_TOKEN%\r\n" +
+		"echo RUSTUP_TOOLCHAIN=%RUSTUP_TOOLCHAIN%\r\n" +
+		"exit /b 0\r\n"
+	if err := os.WriteFile(cargoBat, []byte(cargoScript), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate stale/foreign process environment inside running wdev-win daemon.
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	t.Setenv("PATH", filepath.Join(sysRoot, "System32"))
+	t.Setenv("RUSTUP_HOME", `C:\Foreign\.rustup`)
+	t.Setenv("CARGO_HOME", `C:\Foreign\.cargo`)
+	t.Setenv("RUSTUP_TOOLCHAIN", "foreign-toolchain")
+
+	appDir := filepath.Join(eng.paths.WebRootBase, "rust-demo")
+	if err := os.MkdirAll(filepath.Join(appDir, "target", "release"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, ".env"), []byte("PORT=9999\nAPP_TOKEN=secret123\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "target", "release", "rust-demo.exe"), []byte("exe"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec, err := eng.UpsertManagedApp(
+		"rust-demo.localhost",
+		"rust",
+		appDir,
+		"cargo build --release",
+		"./target/release/rust-demo",
+		3456,
+		false,
+		true,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("UpsertManagedApp failed: %v", err)
+	}
+
+	var logs []string
+	if err := eng.BuildApp(t.Context(), func(line string) {
+		logs = append(logs, line)
+	}, rec.Domain); err != nil {
+		t.Fatalf("BuildApp failed: %v\nlogs:\n%s", err, strings.Join(logs, "\n"))
+	}
+
+	joined := strings.Join(logs, "\n")
+	for _, want := range []string{
+		"CARGO_HOME=" + cargoDir,
+		"RUSTUP_HOME=" + rustupDir,
+		"PORT=3456",
+		"APP_TOKEN=secret123",
+		"RUSTUP_TOOLCHAIN=",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in BuildApp output, got:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "RUSTUP_TOOLCHAIN=foreign-toolchain") || strings.Contains(joined, `C:\Foreign`) {
+		t.Fatalf("foreign env leaked into BuildApp:\n%s", joined)
+	}
+
+	normCmd := normalizeWindowsCommand("./target/release/rust-demo --serve", appDir)
+	if normCmd != `.\target\release\rust-demo.exe --serve` {
+		t.Fatalf("expected normalized Windows start command, got %q", normCmd)
 	}
 }

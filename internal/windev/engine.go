@@ -20,20 +20,21 @@ import (
 
 // Engine coordinates all Windows developer environment, webstack, database, and Cloudflare services.
 type Engine struct {
-	cfg         *config.Config
-	store       *store.Store
-	runner      *runner.Runner
-	paths       *Paths
-	procMgr     *ProcessManager
-	cfMgr       *cloudflare.Manager
-	authMgr     *auth.Manager
-	ctx         context.Context
-	cancel      context.CancelFunc
-	lifecycleMu sync.Mutex
-	closed      bool
-	bgWg        sync.WaitGroup
-	startingMu  sync.Mutex
-	startingSvc map[string]bool
+	cfg             *config.Config
+	store           *store.Store
+	runner          *runner.Runner
+	paths           *Paths
+	procMgr         *ProcessManager
+	cfMgr           *cloudflare.Manager
+	authMgr         *auth.Manager
+	ctx             context.Context
+	cancel          context.CancelFunc
+	lifecycleMu     sync.Mutex
+	closed          bool
+	bgWg            sync.WaitGroup
+	startingMu      sync.Mutex
+	startingSvc     map[string]bool
+	skipUserEnvSync bool
 }
 
 // NewEngine initializes the Windows developer engine and wires platform hooks into shared managers.
@@ -302,6 +303,16 @@ func (e *Engine) cfBuildArgsForProfile(profile string) ([]string, error) {
 func (e *Engine) cfGetProfileLogs(profile string, lines int) (string, error) {
 	logPath := filepath.Join(e.paths.LogsDir, "cloudflare", strings.ToLower(profile)+".log")
 	return e.procMgr.ReadLogs(cfProcKey(profile), logPath, lines), nil
+}
+
+func (e *Engine) syncUserEnv() {
+	if e == nil || e.paths == nil {
+		return
+	}
+	if e.skipUserEnvSync {
+		return
+	}
+	_, _ = SyncUserEnv(e.paths)
 }
 
 func (e *Engine) runCanonicalCmd(name string, args ...string) (string, error) {

@@ -218,14 +218,18 @@ func (e *Engine) SwitchRuntime(ctx context.Context, cb LogCallback, runtimeName,
 		if err := e.switchJunctionTool(cb, "go", ver); err != nil {
 			return err
 		}
-		_, _ = SyncUserEnv(e.paths)
+		e.syncUserEnv()
 		return nil
 	case "node", "nodejs":
 		if e.findInstalledMatch("node", ver) == "" {
 			cb(fmt.Sprintf("==> Node.js %s belum terpasang lokal, mengunduh otomatis...", ver))
 			return e.installNode(ctx, cb, ver)
 		}
-		return e.switchJunctionTool(cb, "node", ver)
+		if err := e.switchJunctionTool(cb, "node", ver); err != nil {
+			return err
+		}
+		e.syncUserEnv()
+		return nil
 	case "php":
 		if e.findInstalledMatch("php", ver) == "" {
 			cb(fmt.Sprintf("==> PHP %s belum terpasang lokal, mengunduh otomatis...", ver))
@@ -239,6 +243,7 @@ func (e *Engine) SwitchRuntime(ctx context.Context, cb LogCallback, runtimeName,
 			return err
 		}
 		_, _ = e.EnsurePHPCGIRunning(ver)
+		e.syncUserEnv()
 		return nil
 	case "python", "py", "python3", "cpython":
 		if e.findInstalledMatch("python", ver) == "" {
@@ -248,7 +253,7 @@ func (e *Engine) SwitchRuntime(ctx context.Context, cb LogCallback, runtimeName,
 		if err := e.switchJunctionTool(cb, "python", ver); err != nil {
 			return err
 		}
-		_, _ = SyncUserEnv(e.paths)
+		e.syncUserEnv()
 		return nil
 	case "java", "openjdk":
 		if e.findInstalledMatch("java", ver) == "" {
@@ -258,7 +263,7 @@ func (e *Engine) SwitchRuntime(ctx context.Context, cb LogCallback, runtimeName,
 		if err := e.switchJunctionTool(cb, "java", ver); err != nil {
 			return err
 		}
-		_, _ = SyncUserEnv(e.paths)
+		e.syncUserEnv()
 		return nil
 	case "pg", "postgres", "postgresql":
 		major := strings.Split(ver, ".")[0]
@@ -328,7 +333,7 @@ func (e *Engine) switchPostgresVersion(ctx context.Context, cb LogCallback, targ
 	if err := e.StartPostgres(targetMajor); err != nil {
 		return err
 	}
-	_, _ = SyncUserEnv(e.paths)
+	e.syncUserEnv()
 	cb(fmt.Sprintf("✓ PostgreSQL dialihkan ke versi %s (port 5432)", targetMajor))
 	return nil
 }

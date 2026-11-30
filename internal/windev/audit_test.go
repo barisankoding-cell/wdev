@@ -224,3 +224,69 @@ func TestAuditIgnoresWindowsAppsPythonAliasAndIncludesPythonPaths(t *testing.T) 
 		t.Fatalf("expected FindTool(python) to ignore WindowsApps alias, got %q", found)
 	}
 }
+
+func TestAuditDetectsAndRepairsRustupWithoutDefaultToolchain(t *testing.T) {
+	eng := newTestEngine(t)
+
+	cargoBinDir := filepath.Join(eng.paths.ToolsDir, "cargo", "bin")
+	rustupDir := filepath.Join(eng.paths.ToolsDir, "rustup")
+	if err := os.MkdirAll(cargoBinDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rustupDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	marker := filepath.Join(rustupDir, "default-set.txt")
+	rustupBat := filepath.Join(cargoBinDir, "rustup.bat")
+	script := "@echo off\r\n" +
+		"if \"%1\"==\"show\" (\r\n" +
+		"  if exist \"" + marker + "\" (\r\n" +
+		"    echo stable-x86_64-pc-windows-msvc ^(default^)\r\n" +
+		"    exit /b 0\r\n" +
+		"  )\r\n" +
+		"  echo error: rustup could not choose a version of cargo to run, because one wasn't specified explicitly, and no default is configured.\r\n" +
+		"  exit /b 1\r\n" +
+		")\r\n" +
+		"if \"%1\"==\"toolchain\" (\r\n" +
+		"  if exist \"" + marker + "\" (\r\n" +
+		"    echo stable-x86_64-pc-windows-msvc ^(default^)\r\n" +
+		"    exit /b 0\r\n" +
+		"  )\r\n" +
+		"  echo no installed toolchains\r\n" +
+		"  exit /b 0\r\n" +
+		")\r\n" +
+		"if \"%1\"==\"default\" (\r\n" +
+		"  echo %2> \"" + marker + "\"\r\n" +
+		"  exit /b 0\r\n" +
+		")\r\n" +
+		"exit /b 0\r\n"
+	if err := os.WriteFile(rustupBat, []byte(script), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	findings := eng.auditToolchainWith(context.Background(), nil, nil, nil, filepath.Join(t.TempDir(), "empty-home"), false)
+	var sawNoDefault bool
+	for _, f := range findings {
+		if f.Kind == "rustup-no-default" && f.Tool == "rust" && f.Fixable {
+			sawNoDefault = true
+		}
+	}
+	if !sawNoDefault {
+		t.Fatalf("expected rustup-no-default audit finding, got %+v", findings)
+	}
+
+	if err := eng.RepairToolchain(context.Background(), nil, findings); err != nil {
+		t.Fatalf("RepairToolchain failed: %v", err)
+	}
+	if !fileExists(marker) {
+		t.Fatalf("expected RepairToolchain to invoke rustup default stable")
+	}
+
+	after := eng.auditToolchainWith(context.Background(), nil, nil, nil, filepath.Join(t.TempDir(), "empty-home"), false)
+	for _, f := range after {
+		if f.Kind == "rustup-no-default" {
+			t.Fatalf("did not expect rustup-no-default after repair, got %+v", after)
+		}
+	}
+}

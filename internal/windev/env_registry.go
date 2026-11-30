@@ -221,11 +221,13 @@ func desiredUserEnvVars(paths *Paths) [][2]string {
 	if goRoot := paths.GoRoot(); goRoot != "" {
 		vars = append(vars, [2]string{"GOROOT", goRoot})
 	}
-	if dirExists(filepath.Join(paths.ToolsDir, "cargo")) {
-		vars = append(vars, [2]string{"CARGO_HOME", filepath.Join(paths.ToolsDir, "cargo")})
+	cargoDir := filepath.Join(paths.ToolsDir, "cargo")
+	rustupDir := filepath.Join(paths.ToolsDir, "rustup")
+	if dirExists(cargoDir) {
+		vars = append(vars, [2]string{"CARGO_HOME", cargoDir})
 	}
-	if dirExists(filepath.Join(paths.ToolsDir, "rustup")) {
-		vars = append(vars, [2]string{"RUSTUP_HOME", filepath.Join(paths.ToolsDir, "rustup")})
+	if dirExists(rustupDir) || dirExists(cargoDir) {
+		vars = append(vars, [2]string{"RUSTUP_HOME", rustupDir})
 	}
 	if dirExists(filepath.Join(paths.ToolsDir, "flutter")) {
 		vars = append(vars, [2]string{"FLUTTER_ROOT", filepath.Join(paths.ToolsDir, "flutter")})

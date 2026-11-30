@@ -3,6 +3,7 @@
 package windev
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -12,6 +13,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"net"
@@ -866,23 +868,78 @@ func (e *Engine) UpsertManagedApp(domain, runtime, workingDir, buildCmd, startCm
 	return stored, err
 }
 
+func (e *Engine) buildManagedAppEnv(app *store.SiteAppRecord) []string {
+	overrides := canonicalProcessEnvMap(e.paths)
+	if merged := mergeProcessPath(e.paths, os.Getenv("PATH")); merged != "" {
+		overrides["PATH"] = merged
+	}
+	env := withEnvOverrides(withoutEnvKeys(os.Environ(), "RUSTUP_TOOLCHAIN"), overrides)
+	if app != nil {
+		if entries, _, rErr := siteapp.ReadEnvFile(app.EnvFile); rErr == nil && len(entries) > 0 {
+			dotEnv := make(map[string]string, len(entries))
+			for _, ent := range entries {
+				if k := strings.TrimSpace(ent.Key); k != "" {
+					dotEnv[k] = ent.Value
+				}
+			}
+			if len(dotEnv) > 0 {
+				env = withEnvOverrides(env, dotEnv)
+			}
+		}
+		if app.Port > 0 {
+			env = withEnvOverrides(env, map[string]string{"PORT": strconv.Itoa(app.Port)})
+		}
+	}
+	return env
+}
+
+func normalizeWindowsCommand(rawCmd, workDir string) string {
+	trimmed := strings.TrimSpace(rawCmd)
+	if !strings.HasPrefix(trimmed, "./") {
+		return trimmed
+	}
+	parts := strings.SplitN(trimmed, " ", 2)
+	head := parts[0]
+	winRel := filepath.FromSlash(head)
+	if strings.TrimSpace(workDir) != "" {
+		candidateExe := filepath.Join(workDir, winRel+".exe")
+		candidateRaw := filepath.Join(workDir, winRel)
+		if fileExists(candidateExe) && !strings.HasSuffix(strings.ToLower(winRel), ".exe") {
+			winRel += ".exe"
+		} else if !fileExists(candidateRaw) && !strings.HasSuffix(strings.ToLower(winRel), ".exe") &&
+			(strings.HasPrefix(head, "./target/") || strings.HasPrefix(head, "./bin/")) {
+			winRel += ".exe"
+		}
+	}
+	if len(parts) == 2 {
+		return winRel + " " + parts[1]
+	}
+	return winRel
+}
+
+func commandUsesCargoOrRustup(cmdStr string) bool {
+	low := strings.ToLower(cmdStr)
+	for _, f := range strings.FieldsFunc(low, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '&' || r == '|' || r == ';' || r == '"' || r == '\''
+	}) {
+		base := strings.TrimSuffix(filepath.Base(f), ".exe")
+		if base == "cargo" || base == "rustc" || base == "rustup" {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) StartApp(domain string) error {
 	clean := strings.ToLower(strings.TrimSpace(domain))
 	app, err := e.store.GetSiteApp(clean)
 	if err != nil {
 		return err
 	}
-	env := os.Environ()
-	env = append(env, fmt.Sprintf("PORT=%d", app.Port))
-	if entries, _, rErr := siteapp.ReadEnvFile(app.EnvFile); rErr == nil {
-		for _, ent := range entries {
-			if ent.Key != "" {
-				env = append(env, ent.Key+"="+ent.Value)
-			}
-		}
-	}
+	env := e.buildManagedAppEnv(app)
+	startCmd := normalizeWindowsCommand(app.StartCommand, app.WorkingDir)
 	logPath := filepath.Join(e.paths.LogsDir, "apps", clean+".log")
-	return e.procMgr.Start("app:"+clean, "cmd.exe", []string{"/c", app.StartCommand}, app.WorkingDir, env, logPath)
+	return e.procMgr.Start("app:"+clean, "cmd.exe", []string{"/c", startCmd}, app.WorkingDir, env, logPath)
 }
 
 func (e *Engine) StopApp(domain string) error {
@@ -895,6 +952,9 @@ func (e *Engine) RestartApp(domain string) error {
 }
 
 func (e *Engine) BuildApp(ctx context.Context, cb LogCallback, domain string) error {
+	if cb == nil {
+		cb = func(string) {}
+	}
 	clean := strings.ToLower(strings.TrimSpace(domain))
 	app, err := e.store.GetSiteApp(clean)
 	if err != nil {
@@ -903,16 +963,46 @@ func (e *Engine) BuildApp(ctx context.Context, cb LogCallback, domain string) er
 	if strings.TrimSpace(app.BuildCommand) == "" {
 		return fmt.Errorf("build_command kosong untuk %s", clean)
 	}
+	if strings.EqualFold(app.Runtime, siteapp.RuntimeRust) || commandUsesCargoOrRustup(app.BuildCommand) {
+		if rErr := e.ensureRustDefaultToolchain(ctx, cb, app.WorkingDir); rErr != nil {
+			cb("[WARN] " + rErr.Error())
+		}
+	}
 	cb("==> Menjalankan build: " + app.BuildCommand)
 	cmd := exec.CommandContext(ctx, "cmd.exe", "/c", app.BuildCommand)
 	cmd.Dir = app.WorkingDir
+	cmd.Env = e.buildManagedAppEnv(app)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	out, err := cmd.CombinedOutput()
-	for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+	if startErr := cmd.Start(); startErr != nil {
+		_ = pw.Close()
+		_ = pr.Close()
+		_ = e.store.UpdateSiteAppBuildStatus(clean, "failed", time.Now().UTC())
+		return startErr
+	}
+
+	waitDone := make(chan error, 1)
+	go func() {
+		wErr := cmd.Wait()
+		_ = pw.Close()
+		waitDone <- wErr
+	}()
+
+	sc := bufio.NewScanner(pr)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
 		if strings.TrimSpace(line) != "" {
 			cb(line)
 		}
 	}
+	_ = pr.Close()
+	err = <-waitDone
+	removeEmptyStrayDotRustup()
+
 	status := "success"
 	if err != nil {
 		status = "failed"

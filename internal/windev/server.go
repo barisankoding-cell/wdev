@@ -605,6 +605,26 @@ func (s *Server) handleInspectSiteDir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !res.ToolchainInstalled {
+		var toolCandidates []string
+		switch res.Runtime {
+		case siteapp.RuntimeRust:
+			toolCandidates = []string{"cargo", "rustc"}
+		case siteapp.RuntimeGo:
+			toolCandidates = []string{"go"}
+		case siteapp.RuntimeNodeJS:
+			if res.PackageManager != "" {
+				toolCandidates = append(toolCandidates, res.PackageManager)
+			}
+			toolCandidates = append(toolCandidates, "node")
+		}
+		if len(toolCandidates) > 0 {
+			if bin := s.engine.paths.FindTool(toolCandidates...); bin != "" {
+				res.ToolchainInstalled = true
+				res.ToolchainBinary = bin
+			}
+		}
+	}
 	port, _ := s.engine.SuggestFreePort()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"inspect":            res,
