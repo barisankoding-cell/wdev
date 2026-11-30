@@ -63,6 +63,7 @@ var winManagedTools = []winManagedTool{
 	{Name: "php", Exes: []string{"php.exe", "php-cgi.exe", "composer.bat", "composer.phar"}, WingetIDs: []string{"PHP.PHP"}},
 	{Name: "python", Exes: []string{"python.exe", "python3.exe", "pip.exe", "pip3.exe"}, WingetIDs: []string{"Python.Python.3.15", "Python.Python.3.14", "Python.Python.3.13", "Python.Python.3.12", "Python.Python.3.11", "Python.Python.3.10", "Python.Python.3.9"}},
 	{Name: "rust", Exes: []string{"rustc.exe", "cargo.exe", "rustup.exe"}, WingetIDs: []string{"Rustlang.Rustup", "Rustlang.Rust.MSVC", "Rustlang.Rust.GNU"}},
+	{Name: "nasm", Exes: []string{"nasm.exe", "ndisasm.exe"}, WingetIDs: []string{"NASM.NASM"}},
 	{Name: "java", Exes: []string{"java.exe", "javac.exe"}, WingetIDs: []string{"EclipseAdoptium.Temurin.21.JDK", "EclipseAdoptium.Temurin.17.JDK", "EclipseAdoptium.Temurin.25.JDK", "Oracle.JDK.21", "Microsoft.OpenJDK.21"}},
 	{Name: "bun", Exes: []string{"bun.exe"}, WingetIDs: []string{"Oven-sh.Bun"}},
 	{Name: "flutter", Exes: []string{"flutter.bat", "dart.exe"}},
@@ -177,7 +178,7 @@ func foreignCandidateSDKDirs(home string) []struct {
 		if fileExists(filepath.Join(bunHome, "bin", "bun.exe")) || fileExists(filepath.Join(bunHome, "bun.exe")) {
 			add("bun", bunHome)
 		}
-		for _, scoopTool := range []string{"go", "nodejs", "nodejs-lts", "php", "python", "openjdk", "temurin-jdk", "rustup", "flutter", "bun", "mkcert", "cloudflared", "postgresql", "redis"} {
+		for _, scoopTool := range []string{"go", "nodejs", "nodejs-lts", "php", "python", "openjdk", "temurin-jdk", "rustup", "nasm", "flutter", "bun", "mkcert", "cloudflared", "postgresql", "redis"} {
 			add(scoopTool, filepath.Join(home, "scoop", "apps", scoopTool))
 		}
 	}
@@ -188,6 +189,7 @@ func foreignCandidateSDKDirs(home string) []struct {
 	}
 	if localAppData != "" {
 		add("android-sdk", filepath.Join(localAppData, "Android", "Sdk"))
+		add("nasm", filepath.Join(localAppData, "bin", "NASM"))
 		add("node", filepath.Join(localAppData, "Programs", "nodejs"))
 		add("node", filepath.Join(localAppData, "fnm_multishells"))
 		add("go", filepath.Join(localAppData, "Programs", "Go"))
@@ -197,6 +199,8 @@ func foreignCandidateSDKDirs(home string) []struct {
 	for _, p := range []struct{ t, d string }{
 		{"go", `C:\Go`},
 		{"go", filepath.Join(progFiles, "Go")},
+		{"nasm", filepath.Join(progFiles, "NASM")},
+		{"nasm", filepath.Join(progFiles86, "NASM")},
 		{"node", filepath.Join(progFiles, "nodejs")},
 		{"java", filepath.Join(progFiles, "Java")},
 		{"java", filepath.Join(progFiles, "Eclipse Adoptium")},
@@ -408,7 +412,16 @@ func (e *Engine) auditToolchainWith(
 					Paths:    []string{clean},
 				})
 			}
-			if !e.paths.isCanonicalWdevPath(clean) && !isProtectedWindowsSystemPath(clean) && !isWindowsAppsAlias(clean) && dirHasManagedBinary(clean) {
+			if isStaleTestTempPath(clean) {
+				findings = append(findings, AuditFinding{
+					Severity: AuditWarn,
+					Kind:     "path-stale-temp",
+					Tool:     "PATH",
+					Detail:   "entri User PATH mengarah ke direktori temp test yang sudah tidak ada: " + clean,
+					Fixable:  true,
+					Paths:    []string{clean},
+				})
+			} else if !e.paths.isCanonicalWdevPath(clean) && !isProtectedWindowsSystemPath(clean) && !isWindowsAppsAlias(clean) && dirHasManagedBinary(clean) {
 				findings = append(findings, AuditFinding{
 					Severity: AuditWarn,
 					Kind:     "path-foreign",
@@ -444,6 +457,11 @@ func (e *Engine) auditToolchainWith(
 					WingetID: id,
 				})
 			}
+		}
+
+		// 7. Verify canonical Rust has canonical NASM available
+		if f := e.rustMissingNasmFinding(); f != nil {
+			findings = append(findings, *f)
 		}
 	}
 
@@ -582,10 +600,10 @@ func (e *Engine) RepairToolchain(ctx context.Context, cb LogCallback, findings [
 		}
 	}
 
-	// 4. Clean HKCU\Environment (strip foreign PATH entries + reset foreign env vars)
+	// 4. Clean HKCU\Environment (strip foreign/stale PATH entries + reset foreign env vars)
 	foreignPathSet := make(map[string]bool)
 	for _, f := range findings {
-		if f.Kind == "path-foreign" {
+		if f.Kind == "path-foreign" || f.Kind == "path-stale-temp" {
 			for _, p := range f.Paths {
 				foreignPathSet[strings.ToLower(filepath.Clean(p))] = true
 			}
@@ -612,6 +630,16 @@ func (e *Engine) RepairToolchain(ctx context.Context, cb LogCallback, findings [
 	for _, f := range findings {
 		if f.Kind == "rustup-no-default" {
 			if err := e.ensureRustDefaultToolchain(ctx, cb, ""); err != nil {
+				return err
+			}
+			break
+		}
+	}
+
+	// 7. Ensure canonical NASM exists when canonical Rust is installed
+	for _, f := range findings {
+		if f.Kind == "rust-missing-nasm" {
+			if err := e.installNasm(ctx, cb, ""); err != nil {
 				return err
 			}
 			break
@@ -678,9 +706,9 @@ func cleanUserRegistryForeignToolchain(paths *Paths, foreignPathSet map[string]b
 		if seen[low] {
 			continue
 		}
-		if foreignPathSet[low] || (!paths.isCanonicalWdevPath(clean) && !isProtectedWindowsSystemPath(clean) && !isWindowsAppsAlias(clean) && dirHasManagedBinary(clean)) {
+		if foreignPathSet[low] || isStaleTestTempPath(clean) || (!paths.isCanonicalWdevPath(clean) && !isProtectedWindowsSystemPath(clean) && !isWindowsAppsAlias(clean) && dirHasManagedBinary(clean)) {
 			if cb != nil {
-				cb("  ✓ Menghapus entri User PATH asing: " + clean)
+				cb("  ✓ Menghapus entri User PATH asing/usang: " + clean)
 			}
 			continue
 		}
@@ -741,4 +769,39 @@ func cleanSystemRegistryForeignToolchain(paths *Paths, foreignPathSet map[string
 		broadcastEnvChange()
 	}
 	return nil
+}
+
+func isStaleTestTempPath(p string) bool {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if clean == "" || clean == "." {
+		return false
+	}
+	low := strings.ToLower(clean)
+	if !strings.Contains(low, `\temp\test`) {
+		return false
+	}
+	return !dirExists(clean)
+}
+
+func (e *Engine) rustMissingNasmFinding() *AuditFinding {
+	if e == nil || e.paths == nil {
+		return nil
+	}
+	rustupBin := e.paths.FindTool("rustup")
+	rustcBin := e.paths.FindTool("rustc")
+	hasCanonicalRust := (rustupBin != "" && e.paths.isCanonicalWdevPath(rustupBin)) ||
+		(rustcBin != "" && e.paths.isCanonicalWdevPath(rustcBin))
+	if !hasCanonicalRust {
+		return nil
+	}
+	if fileExists(filepath.Join(e.paths.BinDir, "nasm.exe")) {
+		return nil
+	}
+	return &AuditFinding{
+		Severity: AuditWarn,
+		Kind:     "rust-missing-nasm",
+		Tool:     "nasm",
+		Detail:   "Rust terpasang namun NASM (nasm.exe) belum tersedia di " + e.paths.BinDir + " (diperlukan crate seperti aws-lc-sys)",
+		Fixable:  true,
+	}
 }

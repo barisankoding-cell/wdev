@@ -144,7 +144,7 @@ func main() {
 
 	case "install", "setup":
 		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, "Penggunaan: wdev.exe install <go|node|php|python|composer|java|rust|flutter|android-sdk|nginx|mkcert|postgres|redis|cloudflared|php-stack|full-dev> [versi]")
+			fmt.Fprintln(os.Stderr, "Penggunaan: wdev.exe install <go|node|php|python|composer|java|rust|nasm|flutter|android-sdk|nginx|mkcert|postgres|redis|cloudflared|php-stack|full-dev> [versi]")
 			os.Exit(1)
 		}
 		ver := ""

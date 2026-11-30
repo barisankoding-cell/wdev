@@ -4,6 +4,7 @@ package windev
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -1100,5 +1101,159 @@ func TestBuildAndStartAppInjectsCanonicalRustupEnvAndNormalizesWinPath(t *testin
 	normCmd := normalizeWindowsCommand("./target/release/rust-demo --serve", appDir)
 	if normCmd != `.\target\release\rust-demo.exe --serve` {
 		t.Fatalf("expected normalized Windows start command, got %q", normCmd)
+	}
+}
+
+func TestParseLatestNasmVersionFromHTML(t *testing.T) {
+	dirHTML := `
+<html><body>
+<a href="3.02rc13/">3.02rc13/</a>
+<a href="3.02/">3.02/</a>
+<a href="3.01rc9/">3.01rc9/</a>
+<a href="2.16.03/">2.16.03/</a>
+</body></html>`
+	if got := parseLatestNasmVersionFromHTML(dirHTML); got != "3.02" {
+		t.Fatalf("expected latest stable NASM 3.02 from dir HTML, got %q", got)
+	}
+
+	homeHTML := `<a href="/pub/nasm/releasebuilds/3.02">3.02</a><a href="/pub/nasm/releasebuilds/3.03rc1">3.03rc1</a>`
+	if got := parseLatestNasmVersionFromHTML(homeHTML); got != "3.02" {
+		t.Fatalf("expected latest stable NASM 3.02 from home HTML, got %q", got)
+	}
+}
+
+func TestInstallNasmFromBaseURLAndFindTool(t *testing.T) {
+	eng := newTestEngine(t)
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	for name, body := range map[string]string{
+		"nasm-3.02/LICENSE":     "BSD-2-Clause",
+		"nasm-3.02/nasm.exe":    "stub-nasm-exe",
+		"nasm-3.02/ndisasm.exe": "stub-ndisasm-exe",
+	} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zipBytes := zipBuf.Bytes()
+
+	archDir := nasmArchDir()
+	wantArchivePath := "/3.02/" + archDir + "/nasm-3.02-" + archDir + ".zip"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			_, _ = w.Write([]byte(`<a href="3.02rc1/">3.02rc1/</a><a href="3.02/">3.02/</a><a href="2.16.03/">2.16.03/</a>`))
+		case wantArchivePath:
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(zipBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var logs []string
+	if err := eng.installNasmFromBaseURL(t.Context(), func(line string) {
+		logs = append(logs, line)
+	}, "", srv.URL); err != nil {
+		t.Fatalf("installNasmFromBaseURL failed: %v", err)
+	}
+
+	nasmDst := filepath.Join(eng.paths.BinDir, "nasm.exe")
+	ndisasmDst := filepath.Join(eng.paths.BinDir, "ndisasm.exe")
+	if got, err := os.ReadFile(nasmDst); err != nil || string(got) != "stub-nasm-exe" {
+		t.Fatalf("expected installed nasm.exe in BinDir, got %q err=%v", string(got), err)
+	}
+	if got, err := os.ReadFile(ndisasmDst); err != nil || string(got) != "stub-ndisasm-exe" {
+		t.Fatalf("expected installed ndisasm.exe in BinDir, got %q err=%v", string(got), err)
+	}
+	if found := eng.paths.FindTool("nasm"); !strings.EqualFold(found, nasmDst) {
+		t.Fatalf("expected FindTool(nasm) = %q, got %q", nasmDst, found)
+	}
+	if joined := strings.Join(logs, "\n"); !strings.Contains(joined, "NASM 3.02") {
+		t.Fatalf("expected NASM 3.02 install confirmation log, got:\n%s", joined)
+	}
+}
+
+func TestBuildAppRustNasmFallbackAndOverride(t *testing.T) {
+	eng := newTestEngine(t)
+
+	cargoBinDir := filepath.Join(eng.paths.ToolsDir, "cargo", "bin")
+	rustupDir := filepath.Join(eng.paths.ToolsDir, "rustup")
+	if err := os.MkdirAll(cargoBinDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rustupDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cargoBinDir, "rustup.bat"), []byte("@echo off\r\necho stable-x86_64-pc-windows-msvc ^(default^)\r\nexit /b 0\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cargoBinDir, "cargo.bat"), []byte("@echo off\r\necho PREBUILT=%AWS_LC_SYS_PREBUILT_NASM%\r\nexit /b 0\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	t.Setenv("PATH", filepath.Join(sysRoot, "System32"))
+	t.Setenv("AWS_LC_SYS_PREBUILT_NASM", "")
+
+	appDir := filepath.Join(eng.paths.WebRootBase, "rust-nasm-test")
+	if err := os.MkdirAll(appDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := eng.UpsertManagedApp("rust-nasm.localhost", "rust", appDir, "cargo build --release", "./target/release/app", 3460, false, true, nil)
+	if err != nil {
+		t.Fatalf("UpsertManagedApp failed: %v", err)
+	}
+
+	// 1. Without nasm.exe, BuildApp warns and injects AWS_LC_SYS_PREBUILT_NASM=1
+	var logsMissing []string
+	if err := eng.BuildApp(t.Context(), func(line string) { logsMissing = append(logsMissing, line) }, rec.Domain); err != nil {
+		t.Fatalf("BuildApp (missing nasm) failed: %v", err)
+	}
+	joinedMissing := strings.Join(logsMissing, "\n")
+	if !strings.Contains(joinedMissing, "PREBUILT=1") || !strings.Contains(joinedMissing, "wdev-win.exe install nasm") {
+		t.Fatalf("expected fallback PREBUILT=1 and NASM warning, got:\n%s", joinedMissing)
+	}
+
+	// 2. Explicit .env override wins over fallback
+	if err := os.WriteFile(filepath.Join(appDir, ".env"), []byte("AWS_LC_SYS_PREBUILT_NASM=0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var logsOverride []string
+	if err := eng.BuildApp(t.Context(), func(line string) { logsOverride = append(logsOverride, line) }, rec.Domain); err != nil {
+		t.Fatalf("BuildApp (env override) failed: %v", err)
+	}
+	if !strings.Contains(strings.Join(logsOverride, "\n"), "PREBUILT=0") {
+		t.Fatalf("expected .env AWS_LC_SYS_PREBUILT_NASM=0 to override fallback, got:\n%s", strings.Join(logsOverride, "\n"))
+	}
+
+	// 3. When canonical nasm.exe exists, fallback is NOT injected and no warning is emitted
+	_ = os.Remove(filepath.Join(appDir, ".env"))
+	if err := os.MkdirAll(eng.paths.BinDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(eng.paths.BinDir, "nasm.exe"), []byte("stub"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var logsPresent []string
+	if err := eng.BuildApp(t.Context(), func(line string) { logsPresent = append(logsPresent, line) }, rec.Domain); err != nil {
+		t.Fatalf("BuildApp (with nasm) failed: %v", err)
+	}
+	joinedPresent := strings.Join(logsPresent, "\n")
+	if strings.Contains(joinedPresent, "PREBUILT=1") || strings.Contains(joinedPresent, "NASM (nasm.exe) tidak ditemukan") {
+		t.Fatalf("did not expect NASM fallback/warning when nasm.exe is installed, got:\n%s", joinedPresent)
 	}
 }

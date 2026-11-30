@@ -290,3 +290,82 @@ func TestAuditDetectsAndRepairsRustupWithoutDefaultToolchain(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditDetectsForeignNasmMissingNasmForRustAndStaleTempPath(t *testing.T) {
+	eng := newTestEngine(t)
+
+	// 1. Canonical Rust without BinDir/nasm.exe triggers rustMissingNasmFinding
+	if f := eng.rustMissingNasmFinding(); f != nil {
+		t.Fatalf("did not expect rust-missing-nasm when rust is not installed, got %+v", f)
+	}
+	cargoBinDir := filepath.Join(eng.paths.ToolsDir, "cargo", "bin")
+	if err := os.MkdirAll(cargoBinDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cargoBinDir, "rustc.exe"), []byte("stub"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	missingFinding := eng.rustMissingNasmFinding()
+	if missingFinding == nil || missingFinding.Kind != "rust-missing-nasm" || !missingFinding.Fixable {
+		t.Fatalf("expected fixable rust-missing-nasm finding, got %+v", missingFinding)
+	}
+
+	// Once canonical nasm.exe exists in BinDir, finding clears
+	if err := os.MkdirAll(eng.paths.BinDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(eng.paths.BinDir, "nasm.exe"), []byte("stub"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if f := eng.rustMissingNasmFinding(); f != nil {
+		t.Fatalf("did not expect rust-missing-nasm when nasm.exe exists in BinDir, got %+v", f)
+	}
+
+	// 2. Foreign NASM binary on PATH is detected as foreign-binary + path-foreign
+	foreignParent := t.TempDir()
+	if isProtectedWindowsSystemPath(foreignParent) {
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			localTemp := filepath.Join(localAppData, "Temp")
+			if err := os.MkdirAll(localTemp, 0755); err == nil {
+				if dir, mErr := os.MkdirTemp(localTemp, "wdev-nasm-audit-*"); mErr == nil {
+					foreignParent = dir
+					t.Cleanup(func() { _ = os.RemoveAll(dir) })
+				}
+			}
+		}
+	}
+	foreignNasmDir := filepath.Join(foreignParent, "foreign-nasm")
+	if err := os.MkdirAll(foreignNasmDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	foreignNasm := filepath.Join(foreignNasmDir, "nasm.exe")
+	if err := os.WriteFile(foreignNasm, []byte("foreign-nasm"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	findings := eng.auditToolchainWith(context.Background(), nil, []string{foreignNasmDir}, nil, filepath.Join(t.TempDir(), "empty-home"), false)
+	var sawForeignNasm bool
+	for _, f := range findings {
+		if f.Kind == "foreign-binary" && f.Tool == "nasm" && len(f.Paths) == 1 && f.Paths[0] == foreignNasm {
+			sawForeignNasm = true
+		}
+	}
+	if !sawForeignNasm {
+		t.Fatalf("expected foreign-binary finding for nasm.exe, got %+v", findings)
+	}
+
+	// 3. Stale Go test Temp PATH detector only flags non-existent \Temp\Test* directories
+	staleTestPath := filepath.Join(os.TempDir(), "TestGetSwitchersDefaultsAndMultiVersionSwitching999999", "001", "tools", "bin")
+	if !isStaleTestTempPath(staleTestPath) {
+		t.Fatalf("expected %q to be recognized as stale test temp path", staleTestPath)
+	}
+	existingTestDir := filepath.Join(t.TempDir(), "tools", "bin")
+	if err := os.MkdirAll(existingTestDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if isStaleTestTempPath(existingTestDir) {
+		t.Fatalf("did not expect existing temp dir %q to be flagged as stale", existingTestDir)
+	}
+	if isStaleTestTempPath(`C:\wdev\tools\bin`) || isStaleTestTempPath(`C:\DoesNotExist\tools\bin`) {
+		t.Fatalf("did not expect non-temp dir to be flagged as stale test temp path")
+	}
+}

@@ -873,6 +873,11 @@ func (e *Engine) buildManagedAppEnv(app *store.SiteAppRecord) []string {
 	if merged := mergeProcessPath(e.paths, os.Getenv("PATH")); merged != "" {
 		overrides["PATH"] = merged
 	}
+	if app != nil && (strings.EqualFold(app.Runtime, siteapp.RuntimeRust) || commandUsesCargoOrRustup(app.BuildCommand)) {
+		if e.paths.FindTool("nasm") == "" && strings.TrimSpace(os.Getenv("AWS_LC_SYS_PREBUILT_NASM")) == "" {
+			overrides["AWS_LC_SYS_PREBUILT_NASM"] = "1"
+		}
+	}
 	env := withEnvOverrides(withoutEnvKeys(os.Environ(), "RUSTUP_TOOLCHAIN"), overrides)
 	if app != nil {
 		if entries, _, rErr := siteapp.ReadEnvFile(app.EnvFile); rErr == nil && len(entries) > 0 {
@@ -966,6 +971,9 @@ func (e *Engine) BuildApp(ctx context.Context, cb LogCallback, domain string) er
 	if strings.EqualFold(app.Runtime, siteapp.RuntimeRust) || commandUsesCargoOrRustup(app.BuildCommand) {
 		if rErr := e.ensureRustDefaultToolchain(ctx, cb, app.WorkingDir); rErr != nil {
 			cb("[WARN] " + rErr.Error())
+		}
+		if e.paths.FindTool("nasm") == "" {
+			cb("[WARN] NASM (nasm.exe) tidak ditemukan; memakai fallback AWS_LC_SYS_PREBUILT_NASM=1 (pasang permanen lewat: wdev-win.exe install nasm)")
 		}
 	}
 	cb("==> Menjalankan build: " + app.BuildCommand)

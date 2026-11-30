@@ -284,6 +284,12 @@ func (e *Engine) fetchLatestVersions(ctx context.Context, force bool) map[string
 		}
 	})
 
+	goFetch(func() {
+		if ver := fetchLatestNasmVersion(ctx, client, nasmReleaseBuildsURL); ver != "" {
+			set("nasm", ver)
+		}
+	})
+
 	wg.Wait()
 
 	if len(res) > 0 {
@@ -346,9 +352,22 @@ func (e *Engine) GetToolchainStatuses(forceRefresh bool) []ToolchainStatus {
 	composerVer := probe(e.paths.FindTool("composer"), "--version")
 	rustBin := e.paths.FindTool("rustc")
 	rustVer := probe(rustBin, "--version")
+	nasmBin := e.paths.FindTool("nasm")
+	nasmVer := probe(nasmBin, "-v")
 	rustExtra := ""
 	if rustVer == "" && e.paths.FindTool("rustup") != "" {
 		rustExtra = "rustup ditemukan tanpa toolchain default aktif; klik Pasang atau jalankan audit --fix"
+	} else if rustVer != "" {
+		var details []string
+		if nasmVer != "" {
+			details = append(details, "NASM "+nasmVer)
+		} else {
+			details = append(details, "NASM belum terpasang (jalankan: wdev-win install nasm)")
+		}
+		if !e.hasWindowsMSVCCompiler(ctx) {
+			details = append(details, "MSVC cl.exe belum terdeteksi")
+		}
+		rustExtra = strings.Join(details, " • ")
 	}
 	javaVer := e.ActiveJavaVersion()
 	if javaVer == "" {
@@ -388,6 +407,7 @@ func (e *Engine) GetToolchainStatuses(forceRefresh bool) []ToolchainStatus {
 		{ID: "python", Name: "Python", Category: "language", Description: "Interpreter & runtime Python (pip & venv)", Installed: pyVer != "", InstalledVersion: pyVer, LatestVersion: pyLatest, HasUpdate: hasNewerVersion(pyVer, pyLatest), InstallComponent: "python", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("python"), pyDefaults...)},
 		{ID: "composer", Name: "Composer", Category: "package", Description: "Dependency manager PHP", Installed: composerVer != "", InstalledVersion: composerVer, InstallComponent: "composer"},
 		{ID: "rust", Name: "Rust (rustup & cargo)", Category: "language", Description: "Toolchain Rust & Cargo", Installed: rustVer != "", InstalledVersion: rustVer, ExtraInfo: rustExtra, InstallComponent: "rust"},
+		{ID: "nasm", Name: "NASM (Netwide Assembler)", Category: "compiler", Description: "Assembler x86/x64 untuk crate Rust (aws-lc-sys) & build native C/ASM", Installed: nasmVer != "", InstalledVersion: nasmVer, LatestVersion: latest["nasm"], HasUpdate: hasNewerVersion(nasmVer, latest["nasm"]), InstallComponent: "nasm"},
 		{ID: "java", Name: "OpenJDK (Temurin)", Category: "runtime", Description: "JDK & runtime Java", Installed: javaVer != "", InstalledVersion: javaVer, InstallComponent: "java", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("java"), defaultJavaVersions...)},
 		{ID: "bun", Name: "Bun", Category: "runtime", Description: "All-in-one JS/TS runtime", Installed: bunVer != "", InstalledVersion: bunVer, LatestVersion: latest["bun"], HasUpdate: hasNewerVersion(bunVer, latest["bun"]), InstallComponent: "bun"},
 		{ID: "flutter", Name: "Flutter SDK", Category: "mobile", Description: "Framework UI lintas platform", Installed: flutterVer != "", InstalledVersion: flutterVer, InstallComponent: "flutter"},
@@ -451,6 +471,8 @@ func (e *Engine) InstallComponent(ctx context.Context, cb LogCallback, component
 		return e.installBun(ctx, cb)
 	case "rust":
 		return e.installRust(ctx, cb)
+	case "nasm":
+		return e.installNasm(ctx, cb, ver)
 	case "flutter":
 		return e.installFlutter(ctx, cb)
 	case "android-sdk", "android":
@@ -1123,6 +1145,15 @@ func (e *Engine) installRust(ctx context.Context, cb LogCallback) error {
 		return err
 	}
 	removeEmptyStrayDotRustup()
+	if !fileExists(filepath.Join(e.paths.BinDir, "nasm.exe")) {
+		cb("==> Memasang NASM (diperlukan crate Rust seperti aws-lc-sys)...")
+		if nasmErr := e.installNasm(ctx, cb, ""); nasmErr != nil {
+			cb(fmt.Sprintf("[WARN] Pemasangan NASM otomatis gagal (%v); jalankan 'wdev-win.exe install nasm' atau setel AWS_LC_SYS_PREBUILT_NASM=1", nasmErr))
+		}
+	}
+	if !e.hasWindowsMSVCCompiler(ctx) {
+		cb("[i] MSVC Build Tools (cl.exe) belum terdeteksi; beberapa crate C/C++ membutuhkan Visual Studio Build Tools (Desktop development with C++).")
+	}
 	if !e.skipUserEnvSync {
 		ApplyProcessEnv(e.paths)
 	}
@@ -1134,6 +1165,128 @@ func (e *Engine) installRust(ctx context.Context, cb LogCallback) error {
 	}
 	cb("✓ Rust & Cargo berhasil dipasang (CARGO_HOME=" + cargoHome + ", RUSTUP_HOME=" + rustupHome + ")")
 	return nil
+}
+
+const (
+	nasmReleaseBuildsURL = "https://www.nasm.us/pub/nasm/releasebuilds"
+	defaultNasmVersion   = "3.02"
+)
+
+func nasmArchDir() string {
+	if runtime.GOARCH == "386" {
+		return "win32"
+	}
+	return "win64"
+}
+
+func (e *Engine) installNasm(ctx context.Context, cb LogCallback, ver string) error {
+	return e.installNasmFromBaseURL(ctx, cb, ver, nasmReleaseBuildsURL)
+}
+
+func (e *Engine) installNasmFromBaseURL(ctx context.Context, cb LogCallback, ver, baseURL string) error {
+	if cb == nil {
+		cb = func(string) {}
+	}
+	cb("==> Mengunduh & memasang NASM (Netwide Assembler)...")
+	ver = strings.TrimPrefix(strings.TrimSpace(ver), "v")
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if ver == "" {
+		if baseURL == nasmReleaseBuildsURL {
+			vers := e.fetchLatestVersions(ctx, false)
+			ver = vers["nasm"]
+		}
+		if ver == "" {
+			ver = fetchLatestNasmVersion(ctx, &http.Client{Timeout: 8 * time.Second}, baseURL)
+		}
+	}
+	if ver == "" {
+		ver = defaultNasmVersion
+	}
+
+	archDir := nasmArchDir()
+	archiveURL := fmt.Sprintf("%s/%s/%s/nasm-%s-%s.zip", baseURL, ver, archDir, ver, archDir)
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-nasm-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+	cb("  Mengunduh " + archiveURL)
+	if err := downloadFile(ctx, archiveURL, tmpZip); err != nil {
+		return err
+	}
+
+	tmpExt := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-nasm-ext-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(tmpExt)
+	if err := extractZip(tmpZip, tmpExt); err != nil {
+		return err
+	}
+
+	nasmSrc := findFileRecursive(tmpExt, "nasm.exe")
+	if nasmSrc == "" {
+		return fmt.Errorf("nasm.exe tidak ditemukan dalam arsip %s", archiveURL)
+	}
+	if err := os.MkdirAll(e.paths.BinDir, 0755); err != nil {
+		return err
+	}
+	nasmDst := filepath.Join(e.paths.BinDir, "nasm.exe")
+	if err := copySingleFile(nasmSrc, nasmDst); err != nil {
+		return err
+	}
+	if ndisasmSrc := findFileRecursive(tmpExt, "ndisasm.exe"); ndisasmSrc != "" {
+		_ = copySingleFile(ndisasmSrc, filepath.Join(e.paths.BinDir, "ndisasm.exe"))
+	}
+
+	if !e.skipUserEnvSync {
+		ApplyProcessEnv(e.paths)
+	}
+	e.syncUserEnv()
+	if verOut, vErr := e.runCanonicalCmd(nasmDst, "-v"); vErr == nil && verOut != "" {
+		cb("  ✓ " + verOut)
+	}
+	cb("✓ NASM " + ver + " berhasil dipasang di " + nasmDst)
+	return nil
+}
+
+func (e *Engine) hasWindowsMSVCCompiler(ctx context.Context) bool {
+	if e != nil && e.paths != nil && e.paths.FindTool("cl") != "" {
+		return true
+	}
+	candidates := []string{
+		filepath.Join(defaultStr(os.Getenv("ProgramFiles(x86)"), `C:\Program Files (x86)`), "Microsoft Visual Studio", "Installer", "vswhere.exe"),
+		filepath.Join(defaultStr(os.Getenv("ProgramFiles"), `C:\Program Files`), "Microsoft Visual Studio", "Installer", "vswhere.exe"),
+	}
+	for _, vswhere := range candidates {
+		if !fileExists(vswhere) {
+			continue
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		cmd := exec.CommandContext(probeCtx, vswhere,
+			"-latest", "-products", "*",
+			"-requiresAny",
+			"-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+			"-requires", "Microsoft.VisualStudio.Component.VC.Tools.ARM64",
+			"-property", "installationPath",
+		)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		out, err := cmd.Output()
+		cancel()
+		if err == nil && strings.TrimSpace(string(out)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func findFileRecursive(root, filename string) string {
+	var found string
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || found != "" {
+			return nil
+		}
+		if !d.IsDir() && strings.EqualFold(d.Name(), filename) {
+			found = path
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }
 
 func (e *Engine) installFlutter(ctx context.Context, cb LogCallback) error {
@@ -1605,7 +1758,46 @@ func copyDirRecursive(src, dst string) error {
 	})
 }
 
-var nginxWinZipRe = regexp.MustCompile(`nginx-(\d+\.\d+\.\d+)\.zip`)
+var (
+	nginxWinZipRe = regexp.MustCompile(`nginx-(\d+\.\d+\.\d+)\.zip`)
+	nasmDirVerRe  = regexp.MustCompile(`href=["'](?:/pub/nasm/releasebuilds/)?(\d+\.\d+(?:\.\d+)*)/?["']`)
+)
+
+func fetchLatestNasmVersion(ctx context.Context, baseClient *http.Client, releaseBuildsBaseURL string) string {
+	url := strings.TrimRight(strings.TrimSpace(releaseBuildsBaseURL), "/") + "/"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "wdev-win")
+	resp, err := baseClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return ""
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if err != nil {
+		return ""
+	}
+	return parseLatestNasmVersionFromHTML(string(raw))
+}
+
+func parseLatestNasmVersionFromHTML(html string) string {
+	matches := nasmDirVerRe.FindAllStringSubmatch(html, -1)
+	best := ""
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		if best == "" || compareVersions(m[1], best) > 0 {
+			best = m[1]
+		}
+	}
+	return best
+}
 
 func fetchNginxLatestWindows(ctx context.Context, baseClient *http.Client) string {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://nginx.org/en/download.html", nil)
