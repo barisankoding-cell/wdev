@@ -1,5 +1,17 @@
 # Changelog
 
+## [v2.15.0] - 2026-11-30
+
+### 🚀 Fitur Baru
+- feat(windev): tambah dukungan multi-versi Python (82e8e2a)
+- feat(setup): tambah tab preset, modular, dan riwayat runner (93d76d9)
+- feat: tambahkan dukungan desktop Windows (wdev-win) dan rilis lintas platform (627154b)
+
+### 🐛 Perbaikan Bug
+- fix(security): sinkronkan unblock dan expiry ke Nginx langsung (4a08185)
+- fix(orca): tambah fallback system systemd unit dan cek runtime shared libs (4b298cf)
+- fix: perbaiki pembaruan Active Public Cloudflare dan tambah tombol terminal vhost (be46c31)
+
 ## [v2.14.0] - 2026-11-28
 
 ### 🚀 Fitur Baru
