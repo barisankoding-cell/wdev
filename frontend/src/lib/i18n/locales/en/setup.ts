@@ -151,6 +151,10 @@ export const setupEn = {
 			description: 'Docker container runtime & Compose v5 plugin from official Docker repository.'
 		},
 		android: { label: 'Android SDK & Tools', description: 'Command-line tools, platform-tools, and build-tools.' },
+		'android-avd': {
+			label: 'Android AVD & Emulator',
+			description: 'Android Emulator and x86_64/arm64 System Image for virtual devices.'
+		},
 		flutter: { label: 'Flutter SDK', description: 'UI framework for Android, Web, and Linux desktop.' },
 		netbird: {
 			label: 'NetBird Mesh VPN',

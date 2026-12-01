@@ -16,6 +16,7 @@ export const toolchainsId: WidenStrings<typeof toolchainsEn> = {
 	installNowBtn: 'Pasang Sekarang',
 	updateToBtn: 'Perbarui ke {version}',
 	sccacheStatsBtn: 'Statistik Sccache',
+	avdManagerBtn: 'AVD Manager',
 	envTitle: 'Diagnostik Environment & PATH Toolchain',
 	envDesc: 'Sumber tunggal environment di {path} dan validasi symlink kanonik.',
 	auditBtn: 'Audit Duplikat',
@@ -29,8 +30,9 @@ export const toolchainsId: WidenStrings<typeof toolchainsEn> = {
 		python: 'Interpreter Python multi-versi dengan dukungan pip dan venv.',
 		java: 'Java Development Kit OpenJDK multi-versi (JDK 17, 21 LTS, dan 25).',
 		flutter: 'Framework UI aplikasi multiplatform Android, Web, dan Desktop di /usr/local/flutter.',
-		android: 'Command Line Tools, Platform Tools, dan SDK Platform API di /usr/local/android-sdk.',
-		redis: 'Server in-memory cache lokal berkecepatan tinggi port 6379.',
+	android: 'Command Line Tools, Platform Tools, dan SDK Platform API di /usr/local/android-sdk.',
+	'android-avd': 'Android Emulator, System Image, dan pengelola Virtual Device di /usr/local/android-sdk.',
+	redis: 'Server in-memory cache lokal berkecepatan tinggi port 6379.',
 		base: 'Build tools esensial, clang, cmake, ninja, curl, git, jq, dan pustaka dev distro.'
 	}
 };

@@ -74,6 +74,14 @@ export function getPageMeta(pathname: string, mode: ServerMode): PageMeta {
 				title,
 				seoTitle: buildSeoTitle(title),
 				description: t('layout.meta.toolchains.description')
+		};
+		}
+		case '/avd': {
+			const title = t('layout.meta.avd.title');
+			return {
+				title,
+				seoTitle: buildSeoTitle(title),
+				description: t('layout.meta.avd.description')
 			};
 		}
 		case '/workspace': {
@@ -175,8 +183,8 @@ const KNOWN_ROUTES = [
 	'/compose',
 	'/switchers',
 	'/toolchains',
+	'/avd',
 	'/workspace',
-	'/ports',
 	'/files',
 	'/terminal',
 	'/security',

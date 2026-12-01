@@ -237,6 +237,15 @@ func sudoCommandSpec(name string, args []string) (string, []string) {
 		wrapped = append(wrapped, "FLUTTER_ROOT=/usr/local/flutter", "CI=true", name)
 		wrapped = append(wrapped, args...)
 		return "env", wrapped
+	case "sdkmanager", "avdmanager":
+		wrapped := make([]string, 0, 5+len(args))
+		wrapped = append(wrapped, "ANDROID_HOME=/usr/local/android-sdk", "ANDROID_SDK_ROOT=/usr/local/android-sdk")
+		if jh := findJavaHome(); jh != "" {
+			wrapped = append(wrapped, "JAVA_HOME="+jh)
+		}
+		wrapped = append(wrapped, name)
+		wrapped = append(wrapped, args...)
+		return "env", wrapped
 	}
 	return name, args
 }

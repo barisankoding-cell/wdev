@@ -8,6 +8,7 @@ import { modalsId } from './modals.js';
 import { dashboardId } from './dashboard.js';
 import { switchersId } from './switchers.js';
 import { toolchainsId } from './toolchains.js';
+import { avdId } from './avd.js';
 import { workspaceId } from './workspace.js';
 import { setupId } from './setup.js';
 import { portsId } from './ports.js';
@@ -28,6 +29,7 @@ export const idMessages: WidenStrings<TranslationSchema> = {
 	dashboard: dashboardId,
 	switchers: switchersId,
 	toolchains: toolchainsId,
+	avd: avdId,
 	workspace: workspaceId,
 	setup: setupId,
 	ports: portsId,

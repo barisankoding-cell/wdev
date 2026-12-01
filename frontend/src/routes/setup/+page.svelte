@@ -199,6 +199,14 @@
 					modes: ['local', 'edge']
 				},
 				{
+					component: 'android-avd',
+					label: t('setup.items.android-avd.label'),
+					description: t('setup.items.android-avd.description'),
+					versions: ['37.0;google_apis_playstore', '37.0;google_apis', '36;google_apis_playstore', '36;google_apis', '35;google_apis_playstore', '35;google_apis', '35;default', '34;google_apis_playstore', '34;google_apis'],
+					defaultVersion: '35;google_apis_playstore',
+					modes: ['local', 'edge']
+				},
+				{
 					component: 'flutter',
 					label: t('setup.items.flutter.label'),
 					description: t('setup.items.flutter.description'),
@@ -382,6 +390,7 @@
 		node: '22',
 		python: '3.14',
 		java: '21',
+		'android-avd': '35;google_apis_playstore',
 		postgres: '18',
 		php: '8.4',
 		zsh: 'powerlevel10k',

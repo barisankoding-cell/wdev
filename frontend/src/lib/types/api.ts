@@ -246,6 +246,59 @@ export interface ToolchainStatus {
 	install_component: string;
 	available_versions?: string[];
 }
+export interface AVDSystemImage {
+	package: string;
+	api_level: string;
+	tag: string;
+	abi: string;
+	installed: boolean;
+	display_name: string;
+}
+export interface AVDDeviceProfile {
+	id: string;
+	name: string;
+	oem?: string;
+}
+export interface AVDInfo {
+	name: string;
+	device: string;
+	path: string;
+	target: string;
+	abi: string;
+	api_level: string;
+	tag: string;
+	ram_mb: number;
+	disk_size?: string;
+	skin?: string;
+	running: boolean;
+	adb_serial?: string;
+}
+export interface AVDStatusReport {
+	sdk_dir: string;
+	sdkmanager_installed: boolean;
+	avdmanager_installed: boolean;
+	emulator_installed: boolean;
+	emulator_version?: string;
+	adb_installed: boolean;
+	java_installed: boolean;
+	java_home?: string;
+	kvm_available: boolean;
+	kvm_message: string;
+	target_user?: string;
+	avd_home: string;
+	system_images: AVDSystemImage[];
+	available_system_images: AVDSystemImage[];
+	device_profiles: AVDDeviceProfile[];
+	avds: AVDInfo[];
+}
+export interface CreateAVDPayload {
+	name: string;
+	system_image: string;
+	device: string;
+	ram_mb: number;
+	sdcard?: string;
+	force?: boolean;
+}
 export interface SccacheStatsReport {
 	installed: boolean;
 	binary_path?: string;

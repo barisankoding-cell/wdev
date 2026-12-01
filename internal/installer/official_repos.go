@@ -940,10 +940,11 @@ func findDuplicateToolPaths(name string) []string {
 		"/usr/local/bin",
 		"/usr/local/go/bin",
 		"/usr/local/cargo/bin",
-		"/usr/local/flutter/bin",
-		"/usr/local/android-sdk/cmdline-tools/latest/bin",
-		"/usr/local/android-sdk/platform-tools",
-		"/usr/bin",
+	"/usr/local/flutter/bin",
+	"/usr/local/android-sdk/emulator",
+	"/usr/local/android-sdk/cmdline-tools/latest/bin",
+	"/usr/local/android-sdk/platform-tools",
+	"/usr/bin",
 		"/usr/sbin",
 	}
 	if _, home := ResolveTargetUserAndHome(); home != "" {

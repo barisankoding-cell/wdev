@@ -13,6 +13,7 @@ var toolchainDirs = []string{
 	"/usr/local/cargo/bin",
 	"/usr/local/flutter/bin",
 	"/usr/local/lib/nodejs/current/bin",
+	"/usr/local/android-sdk/emulator",
 	"/usr/local/android-sdk/platform-tools",
 	"/usr/local/android-sdk/cmdline-tools/latest/bin",
 	"/usr/local/bin",

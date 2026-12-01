@@ -13,6 +13,7 @@ export const toolchainsEn = {
 	installNowBtn: 'Install Now',
 	updateToBtn: 'Update to {version}',
 	sccacheStatsBtn: 'Sccache Stats',
+	avdManagerBtn: 'AVD Manager',
 	envTitle: 'Environment & Toolchain PATH Diagnostics',
 	envDesc: 'Single environment source in {path} and canonical symlink validation.',
 	auditBtn: 'Audit Duplicates',
@@ -26,8 +27,9 @@ export const toolchainsEn = {
 		python: 'Multi-version Python interpreter with pip and venv support.',
 		java: 'Multi-version OpenJDK Java Development Kit (JDK 17, 21 LTS, and 25).',
 		flutter: 'Cross-platform UI framework for Android, Web, and Desktop in /usr/local/flutter.',
-		android: 'Command Line Tools, Platform Tools, and SDK Platform API in /usr/local/android-sdk.',
-		redis: 'High-speed local in-memory cache server on port 6379.',
+	android: 'Command Line Tools, Platform Tools, and SDK Platform API in /usr/local/android-sdk.',
+	'android-avd': 'Android Emulator, System Images, and Virtual Device Manager in /usr/local/android-sdk.',
+	redis: 'High-speed local in-memory cache server on port 6379.',
 		base: 'Essential build tools, clang, cmake, ninja, curl, git, jq, and distro dev libraries.'
 	}
 };

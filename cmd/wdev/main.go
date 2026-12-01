@@ -138,9 +138,19 @@ MAIL SERVER & RELAY:
  wdev mail relay-dns <domain> [list|add|remove ...] Kelola record DNS relay milik wdev
 
 INSTALASI & SYSTEMD SERVICE:
-  wdev install [service]               Pasang wdev ke sistem & aktifkan systemd service (auto-start)
-  wdev uninstall [--purge]             Hapus systemd service wdev & binary dari sistem
-  wdev install <komponen>              Pasang atau perbarui komponen (update, docker, node, php, postgres, netbird, dll.)
+    wdev install [service]     Pasang wdev ke sistem & aktifkan systemd service (auto-start)
+    wdev uninstall [--purge]   Hapus systemd service wdev & binary dari sistem
+    wdev install <komponen>    Pasang atau perbarui komponen (update, docker, node, php, android-avd, dll.)
+
+ANDROID AVD & EMULATOR:
+    wdev avd status|list       Tampilkan status KVM, emulator, system image, & daftar AVD
+    wdev avd install [api]     Pasang Emulator & System Image (default API 35) ke /usr/local/android-sdk
+    wdev avd create <nama> [--api 35] [--device pixel_4] [--ram 1536] [--force]
+                               Buat Android Virtual Device (AVD) baru
+    wdev avd start <nama> [--headless]
+                               Jalankan emulator AVD di background
+    wdev avd stop <nama>       Hentikan emulator AVD yang berjalan
+    wdev avd delete <nama>     Hapus AVD
 
 DOCKER & COMPOSE V5:
   wdev compose list                    Daftar seluruh proyek/stack Docker Compose
@@ -1884,6 +1894,15 @@ func main() {
 		case "android":
 			taskName = "Android SDK & Tools"
 			fn = inst.InstallAndroidSDK
+		case "android-avd", "avd", "emulator", "android-emulator":
+			ver := "35"
+			if len(args) >= 3 {
+				ver = args[2]
+			}
+			taskName = "Android AVD & Emulator (API " + ver + ")"
+			fn = func(ctx context.Context, cb func(string)) error {
+				return inst.InstallAndroidAVD(ctx, cb, ver)
+			}
 		case "flutter":
 			taskName = "Flutter SDK"
 			fn = inst.InstallFlutter
@@ -2517,6 +2536,9 @@ func main() {
 	case "ports", "port":
 		handlePortsCLI(cfg, db, siteMgr, pdnsMgr, authMgr, svcCfgMgr, args[1:])
 
+	case "avd":
+		handleAVDCLI(inst, args[1:])
+
 	case "-v", "--version", "version":
 		fmt.Printf("wdev version %s\n", Version)
 
@@ -2799,6 +2821,160 @@ func handleComposeCLI(mgr *compose.Manager, args []string) {
 	default:
 		fmt.Printf("Sub-perintah compose tidak dikenal: %s\n", sub)
 		fmt.Println("Gunakan: wdev compose <list|ps|add|rm|up|down|start|stop|restart|pull|build|run-job|logs|config|df|prune>")
+		os.Exit(1)
+	}
+}
+
+func handleAVDCLI(inst *installer.Installer, args []string) {
+	sub := "status"
+	if len(args) > 0 {
+		sub = strings.ToLower(strings.TrimSpace(args[0]))
+	}
+	ctx := context.Background()
+	switch sub {
+	case "status", "list", "ls":
+		rep := inst.GetAVDStatus(ctx)
+		fmt.Printf("SDK Dir     : %s\n", rep.SDKDir)
+		fmt.Printf("avdmanager  : %v\n", rep.AVDManagerInstalled)
+		fmt.Printf("emulator    : %v", rep.EmulatorInstalled)
+		if rep.EmulatorVersion != "" {
+			fmt.Printf(" (v%s)", rep.EmulatorVersion)
+		}
+		fmt.Println()
+		fmt.Printf("KVM         : %v (%s)\n", rep.KVMAvailable, rep.KVMMessage)
+		fmt.Printf("AVD Home    : %s\n", rep.AVDHome)
+		fmt.Printf("System Image: %d\n", len(rep.SystemImages))
+		for _, img := range rep.SystemImages {
+			fmt.Printf("  - %s\n", img.Package)
+		}
+		fmt.Printf("Daftar AVD  : %d\n", len(rep.AVDs))
+		for _, avd := range rep.AVDs {
+			st := "Stopped"
+			if avd.Running {
+				st = "Running (" + avd.ADBSerial + ")"
+			}
+			fmt.Printf("  - %-18s API %-5s %-8s %d MB [%s]\n", avd.Name, avd.APILevel, avd.ABI, avd.RAMMB, st)
+		}
+	case "install":
+		api := "35"
+		if len(args) >= 2 {
+			api = args[1]
+		}
+		if err := inst.InstallAndroidAVD(ctx, func(line string) { fmt.Println(line) }, api); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+	case "create":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "Penggunaan: wdev avd create <nama> [--api 35] [--device pixel_4] [--ram 1536] [--sdcard 512M] [--force]")
+			os.Exit(1)
+		}
+		name := args[1]
+		api := "35"
+		device := "pixel_4"
+		ram := 1536
+		sdcard := "512M"
+		force := false
+		sysImg := ""
+		for i := 2; i < len(args); i++ {
+			switch args[i] {
+			case "--api":
+				if i+1 < len(args) {
+					api = args[i+1]
+					i++
+				}
+			case "--image", "--system-image":
+				if i+1 < len(args) {
+					sysImg = args[i+1]
+					i++
+				}
+			case "--device":
+				if i+1 < len(args) {
+					device = args[i+1]
+					i++
+				}
+			case "--ram":
+				if i+1 < len(args) {
+					if v, err := strconv.Atoi(args[i+1]); err == nil {
+						ram = v
+					}
+					i++
+				}
+			case "--sdcard":
+				if i+1 < len(args) {
+					sdcard = args[i+1]
+					i++
+				}
+			case "--force":
+				force = true
+			}
+		}
+		if sysImg == "" {
+			rep := inst.GetAVDStatus(ctx)
+			for _, img := range rep.SystemImages {
+				if img.APILevel == api {
+					sysImg = img.Package
+					break
+				}
+			}
+			if sysImg == "" && len(rep.SystemImages) > 0 {
+				sysImg = rep.SystemImages[0].Package
+			}
+			if sysImg == "" {
+				sysImg = fmt.Sprintf("system-images;android-%s;google_apis;x86_64", api)
+			}
+		}
+		avd, err := inst.CreateAVD(ctx, installer.CreateAVDRequest{
+			Name:        name,
+			SystemImage: sysImg,
+			Device:      device,
+			RAMMB:       ram,
+			SDCard:      sdcard,
+			Force:       force,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("✓ AVD '%s' berhasil dibuat (%s)\n", avd.Name, sysImg)
+	case "start":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "Penggunaan: wdev avd start <nama> [--headless]")
+			os.Exit(1)
+		}
+		headless := false
+		for _, a := range args[2:] {
+			if a == "--headless" {
+				headless = true
+			}
+		}
+		if err := inst.StartAVD(ctx, args[1], headless); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("✓ Emulator AVD '%s' dijalankan.\n", args[1])
+	case "stop":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "Penggunaan: wdev avd stop <nama>")
+			os.Exit(1)
+		}
+		if err := inst.StopAVD(ctx, args[1]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("✓ AVD '%s' dihentikan.\n", args[1])
+	case "delete", "rm":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "Penggunaan: wdev avd delete <nama>")
+			os.Exit(1)
+		}
+		if err := inst.DeleteAVD(ctx, args[1]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("✓ AVD '%s' dihapus.\n", args[1])
+	default:
+		fmt.Println("Penggunaan: wdev avd <status|list|install|create|start|stop|delete>")
 		os.Exit(1)
 	}
 }

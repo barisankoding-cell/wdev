@@ -237,6 +237,23 @@ func (inst *Installer) GetComponentStatuses(ctx context.Context) map[string]Setu
 		set("android", installed, ver)
 	})
 
+	// 12b. Android AVD & Emulator
+	runProbe(func() {
+		emuBin := filepath.Join(defaultAndroidSDKDir, "emulator", "emulator")
+		hasEmu := statExistsFn(emuBin) || findToolFn("emulator") != ""
+		images := scanInstalledSystemImages(defaultAndroidSDKDir)
+		installed := hasEmu && len(images) > 0
+		ver := ""
+		if installed {
+			if ev := readEmulatorVersion(defaultAndroidSDKDir); ev != "" {
+				ver = "Emulator v" + ev
+			} else {
+				ver = "AVD Ready"
+			}
+		}
+		set("android-avd", installed, ver)
+	})
+
 	// 13. Flutter SDK
 	runProbe(func() {
 		bin := findToolFn("flutter")

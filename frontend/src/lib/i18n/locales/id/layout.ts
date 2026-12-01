@@ -26,6 +26,7 @@ export const layoutId: WidenStrings<typeof layoutEn> = {
 			compose: 'Docker & Compose',
 			switchers: 'Multi-Versi Runtime',
 			toolchains: 'Toolchains & SDKs',
+			avd: 'AVD Manager',
 			workspace: 'Workspace & ADE',
 			ports: 'Status Port & Jaringan',
 			files: 'File Manager',
@@ -87,6 +88,10 @@ export const layoutId: WidenStrings<typeof layoutEn> = {
 		toolchains: {
 			title: 'Toolchains, Compilers & SDKs',
 			description: 'Status versi toolchain terpasang, deteksi rilis resmi upstream, dan audit PATH sistem.'
+		},
+		avd: {
+			title: 'AVD Manager & Emulator',
+			description: 'Kelola Android Emulator, System Image, akselerasi KVM, dan Virtual Device.'
 		},
 		workspace: {
 			title: 'Workspace, ADE & Shell',

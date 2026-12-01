@@ -2,6 +2,8 @@ import { i18n, t } from '#lib/i18n/index.svelte.js';
 import type {
 	AddPDNSZoneResponse,
 	AuthMeResponse,
+	AVDInfo,
+	AVDStatusReport,
 	BindPanelDomainPayload,
 	BindPanelDomainResponse,
 	BlockIPPayload,
@@ -21,6 +23,7 @@ import type {
 	ComposeProject,
 	ComposeProjectFiles,
 	ComposeStatusReport,
+	CreateAVDPayload,
 	CreateSitePayload,
 	DockerConfig,
 	DockerInstallOptions,
@@ -392,6 +395,28 @@ export const api = {
 	getSccacheStats: () => apiFetch<SccacheStatsReport>('/api/toolchains/sccache'),
 	zeroSccacheStats: () =>
 		apiFetch<SccacheStatsReport>('/api/toolchains/sccache/zero', { method: 'POST' }),
+	getAVDStatus: (refresh = false) =>
+		apiFetch<AVDStatusReport>(refresh ? '/api/avd/status?refresh=1' : '/api/avd/status'),
+	createAVD: (payload: CreateAVDPayload) =>
+		apiFetch<{ status: string; avd: AVDInfo }>('/api/avd/create', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		}),
+	deleteAVD: (name: string) =>
+		apiFetch<{ status: string }>('/api/avd/delete', {
+			method: 'POST',
+			body: JSON.stringify({ name })
+		}),
+	startAVD: (name: string, headless = false) =>
+		apiFetch<{ status: string }>('/api/avd/start', {
+			method: 'POST',
+			body: JSON.stringify({ name, headless })
+		}),
+	stopAVD: (name: string) =>
+		apiFetch<{ status: string }>('/api/avd/stop', {
+			method: 'POST',
+			body: JSON.stringify({ name })
+		}),
 	getEnvStatus: () => apiFetch<EnvStatusResponse>('/api/env'),
 	syncEnv: (sudoPass?: string) =>
 		apiFetch<{ status: string; task_id?: number; message?: string }>('/api/env/sync', {

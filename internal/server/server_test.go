@@ -2815,6 +2815,10 @@ func TestHTTPAPIInternationalization(t *testing.T) {
 	assertContains("sccache stats get", doReq(srv.mux, http.MethodGet, "/api/toolchains/sccache", "", ""), http.StatusOK, `"installed":`)
 	assertContains("sccache stats 405", doReq(srv.mux, http.MethodPost, "/api/toolchains/sccache", "", ""), http.StatusMethodNotAllowed, "Method not allowed")
 	assertContains("sccache zero 405", doReq(srv.mux, http.MethodGet, "/api/toolchains/sccache/zero", "", ""), http.StatusMethodNotAllowed, "Method not allowed")
+	assertContains("avd status get", doReq(srv.mux, http.MethodGet, "/api/avd/status", "", ""), http.StatusOK, `"sdk_dir":`)
+	assertContains("avd status 405", doReq(srv.mux, http.MethodPost, "/api/avd/status", "", ""), http.StatusMethodNotAllowed, "Method not allowed")
+	assertContains("avd create invalid", doReq(srv.mux, http.MethodPost, "/api/avd/create", `{"name":"../bad","system_image":"x"}`, ""), http.StatusBadRequest, "tidak valid")
+	assertContains("avd delete 405", doReq(srv.mux, http.MethodGet, "/api/avd/delete", "", ""), http.StatusMethodNotAllowed, "Method not allowed")
 
 	// 5. Orca Commit AI presets, validation, and model endpoint localization
 	assertContains("orca-ai presets en", doReq(srv.mux, http.MethodGet, "/api/workspace/orca-ai", "", ""), http.StatusOK, "Concise Conventional Commits format in Indonesian")

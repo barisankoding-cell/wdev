@@ -25,8 +25,9 @@ type ToolchainStatus struct {
 	InstalledVersion string `json:"installed_version"`
 	ExtraInfo        string `json:"extra_info,omitempty"`
 	LatestVersion    string `json:"latest_version"`
-	HasUpdate        bool   `json:"has_update"`
-	InstallComponent string `json:"install_component"`
+	HasUpdate         bool     `json:"has_update"`
+	InstallComponent  string   `json:"install_component"`
+	AvailableVersions []string `json:"available_versions,omitempty"`
 }
 
 type toolchainCache struct {
@@ -73,6 +74,7 @@ func findTool(names ...string) string {
 			filepath.Join("/usr/local/go/bin", name),
 			filepath.Join("/usr/local/cargo/bin", name),
 			filepath.Join("/usr/local/flutter/bin", name),
+			filepath.Join("/usr/local/android-sdk/emulator", name),
 			filepath.Join("/usr/local/android-sdk/cmdline-tools/latest/bin", name),
 			filepath.Join("/usr/local/android-sdk/platform-tools", name),
 			filepath.Join("/usr/local/lib/nodejs/current/bin", name),
@@ -398,6 +400,7 @@ func (inst *Installer) fetchLatestVersions(ctx context.Context) map[string]strin
 
 	// 6. Android SDK & Base
 	setLatest("android", "API 36 (Tools 23.0)")
+	setLatest("android-avd", "API 35 (Emulator)")
 	setLatest("base", "Up-to-date")
 
 	wg.Wait()
@@ -428,9 +431,9 @@ func (inst *Installer) GetToolchainStatusesLocale(ctx context.Context, forceRefr
 	}
 	globalToolchainCache.mu.Unlock()
 
-	items := make([]ToolchainStatus, 8)
+	items := make([]ToolchainStatus, 9)
 	var localWg sync.WaitGroup
-	localWg.Add(8)
+	localWg.Add(9)
 
 	// 1. Rust, Mold & Sccache
 	go func() {
@@ -831,6 +834,48 @@ func (inst *Installer) GetToolchainStatusesLocale(ctx context.Context, forceRefr
 			LatestVersion:    latestVer,
 			HasUpdate:        false,
 			InstallComponent: "base",
+		}
+	}()
+
+	// 9. Android AVD & Emulator
+	go func() {
+		defer localWg.Done()
+		avdRep := inst.GetAVDStatus(ctx)
+		installed := avdRep.EmulatorInstalled && len(avdRep.SystemImages) > 0
+		installedVer := ""
+		if avdRep.EmulatorInstalled {
+			if avdRep.EmulatorVersion != "" {
+				installedVer = "Emulator v" + avdRep.EmulatorVersion
+			} else {
+				installedVer = i18n.Pick(loc, "Installed", "Terpasang")
+			}
+		}
+		var extraParts []string
+		if len(avdRep.SystemImages) > 0 {
+			extraParts = append(extraParts, fmt.Sprintf("%d %s", len(avdRep.SystemImages), i18n.Pick(loc, "image(s)", "image")))
+		}
+		if len(avdRep.AVDs) > 0 {
+			extraParts = append(extraParts, fmt.Sprintf("%d AVD", len(avdRep.AVDs)))
+		}
+		if avdRep.KVMAvailable {
+			extraParts = append(extraParts, "KVM OK")
+		}
+		latestVer := latestMap["android-avd"]
+		if latestVer == "" {
+			latestVer = "API 35 (Emulator)"
+		}
+		items[8] = ToolchainStatus{
+			ID:                "android-avd",
+			Name:              i18n.Pick(loc, "📱 Android AVD & Emulator", "📱 Android AVD & Emulator"),
+			Category:          "Mobile & Native",
+			Description:       i18n.Pick(loc, "Android Emulator, System Images, and Virtual Device Manager in /usr/local/android-sdk.", "Android Emulator, System Image, dan pengelola Virtual Device di /usr/local/android-sdk."),
+			Installed:         installed,
+			InstalledVersion:  installedVer,
+			ExtraInfo:         strings.Join(extraParts, " • "),
+			LatestVersion:     latestVer,
+			HasUpdate:         false,
+			InstallComponent:  "android-avd",
+			AvailableVersions: []string{"37.0;google_apis_playstore", "37.0;google_apis", "36;google_apis_playstore", "36;google_apis", "35;google_apis_playstore", "35;google_apis", "35;default", "34;google_apis_playstore", "34;google_apis"},
 		}
 	}()
 

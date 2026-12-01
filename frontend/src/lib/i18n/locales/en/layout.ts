@@ -23,6 +23,7 @@ export const layoutEn = {
 			compose: 'Docker & Compose',
 			switchers: 'Multi-Version Runtimes',
 			toolchains: 'Toolchains & SDKs',
+			avd: 'AVD Manager',
 			workspace: 'Workspace & ADE',
 			ports: 'Port & Network Status',
 			files: 'File Manager',
@@ -84,6 +85,10 @@ export const layoutEn = {
 		toolchains: {
 			title: 'Toolchains, Compilers & SDKs',
 			description: 'Installed toolchain versions, official upstream release checks, and system PATH auditing.'
+		},
+		avd: {
+			title: 'AVD Manager & Emulator',
+			description: 'Manage Android Emulator, System Images, KVM acceleration, and Virtual Devices.'
 		},
 		workspace: {
 			title: 'Workspace, ADE & Shell',

@@ -6,6 +6,7 @@ import { modalsEn } from './modals.js';
 import { dashboardEn } from './dashboard.js';
 import { switchersEn } from './switchers.js';
 import { toolchainsEn } from './toolchains.js';
+import { avdEn } from './avd.js';
 import { workspaceEn } from './workspace.js';
 import { setupEn } from './setup.js';
 import { portsEn } from './ports.js';
@@ -26,6 +27,7 @@ export const enMessages = {
 	dashboard: dashboardEn,
 	switchers: switchersEn,
 	toolchains: toolchainsEn,
+	avd: avdEn,
 	workspace: workspaceEn,
 	setup: setupEn,
 	ports: portsEn,

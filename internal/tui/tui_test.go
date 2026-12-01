@@ -33,7 +33,7 @@ func TestRenderMenuDisplaysTenCategories(t *testing.T) {
 	if !strings.Contains(out, "[10]") || !strings.Contains(out, "Docker & Compose v5") {
 		t.Fatalf("expected [10] Docker & Compose v5 in menu, got:\n%s", out)
 	}
-	if !strings.Contains(out, "(22 Item)") {
-		t.Fatalf("expected (22 Item) in modular install menu label, got:\n%s", out)
+	if !strings.Contains(out, "(23 Item)") {
+		t.Fatalf("expected (23 Item) in modular install menu label, got:\n%s", out)
 	}
 }

@@ -17,6 +17,7 @@
 	import DownloadIcon from '@lucide/svelte/icons/download';
 	import ArrowUpCircleIcon from '@lucide/svelte/icons/arrow-up-circle';
 	import ShieldAlertIcon from '@lucide/svelte/icons/shield-alert';
+	import SmartphoneIcon from '@lucide/svelte/icons/smartphone';
 	import WrenchIcon from '@lucide/svelte/icons/wrench';
 	import FolderCheckIcon from '@lucide/svelte/icons/folder-check';
 	import ActivityIcon from '@lucide/svelte/icons/activity';
@@ -215,9 +216,15 @@
 			<Button variant="secondary" size="sm" onclick={() => cp.openSccacheStats()}>
 				<ActivityIcon data-icon="inline-start" />
 				{t('toolchains.sccacheStatsBtn')}
-			</Button>
-		{/if}
-	</Card.Footer>
+							</Button>
+						{/if}
+						{#if (item.id === 'android' || item.id === 'android-avd') && !cp.isWinDev}
+							<Button variant="secondary" size="sm" href="/avd">
+								<SmartphoneIcon data-icon="inline-start" />
+								{t('toolchains.avdManagerBtn')}
+							</Button>
+						{/if}
+					</Card.Footer>
 				</Card.Root>
 			{/each}
 		</div>

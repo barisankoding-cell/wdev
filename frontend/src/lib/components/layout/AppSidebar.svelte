@@ -25,6 +25,7 @@
 	import ServerIcon from '@lucide/svelte/icons/server';
 	import LaptopIcon from '@lucide/svelte/icons/laptop';
 	import PowerIcon from '@lucide/svelte/icons/power';
+	import SmartphoneIcon from '@lucide/svelte/icons/smartphone';
 	import type { Component } from 'svelte';
 
 	interface NavItem {
@@ -74,6 +75,7 @@
 							{ label: t('layout.nav.items.compose'), href: '/compose', icon: ContainerIcon },
 							{ label: t('layout.nav.items.switchers'), href: '/switchers', icon: ArrowLeftRightIcon },
 							{ label: t('layout.nav.items.toolchains'), href: '/toolchains', icon: WrenchIcon },
+							{ label: t('layout.nav.items.avd'), href: '/avd', icon: SmartphoneIcon },
 							{ label: t('layout.nav.items.workspace'), href: '/workspace', icon: MonitorIcon }
 						]
 					},

@@ -22,8 +22,8 @@ func TestToolchains(t *testing.T) {
 	}
 	t.Logf("Initial fetch took %v", time.Since(start))
 
-	if len(statuses) != 8 {
-		t.Fatalf("expected 8 toolchain items, got %d", len(statuses))
+	if len(statuses) != 9 {
+		t.Fatalf("expected 9 toolchain items, got %d", len(statuses))
 	}
 
 	// 2. Cached call

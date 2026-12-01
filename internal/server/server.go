@@ -187,6 +187,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/toolchains", s.handleToolchains)
 	s.mux.HandleFunc("/api/toolchains/sccache", s.handleSccacheStats)
 	s.mux.HandleFunc("/api/toolchains/sccache/zero", s.handleSccacheZero)
+	s.mux.HandleFunc("/api/avd/status", s.handleAVDStatus)
+	s.mux.HandleFunc("/api/avd/create", s.handleAVDCreate)
+	s.mux.HandleFunc("/api/avd/delete", s.handleAVDDelete)
+	s.mux.HandleFunc("/api/avd/start", s.handleAVDStart)
+	s.mux.HandleFunc("/api/avd/stop", s.handleAVDStop)
 	s.mux.HandleFunc("/api/workspace/status", s.handleWorkspaceStatus)
 	s.mux.HandleFunc("/api/workspace/orca-pairing", s.handleWorkspaceOrcaPairing)
 	s.mux.HandleFunc("/api/workspace/orca-ai", s.handleWorkspaceOrcaAI)
@@ -2928,6 +2933,115 @@ func (s *Server) handleSccacheZero(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rep)
 }
 
+func (s *Server) handleAVDStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, r)
+		return
+	}
+	if s.installer == nil {
+		writeErrorLocale(w, r, http.StatusServiceUnavailable, "Installer unavailable", "Installer tidak tersedia")
+		return
+	}
+	refresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+	writeJSON(w, http.StatusOK, s.installer.GetAVDStatusWithCatalog(r.Context(), refresh))
+}
+
+func (s *Server) handleAVDCreate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, r)
+		return
+	}
+	if s.installer == nil {
+		writeErrorLocale(w, r, http.StatusServiceUnavailable, "Installer unavailable", "Installer tidak tersedia")
+		return
+	}
+	lang := i18n.FromRequest(r)
+	var payload installer.CreateAVDRequest
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeError(w, http.StatusBadRequest, i18n.Pick(lang, "Invalid payload", "Payload tidak valid"))
+		return
+	}
+	avd, err := s.installer.CreateAVD(r.Context(), payload)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "avd": avd})
+}
+
+func (s *Server) handleAVDDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, r)
+		return
+	}
+	if s.installer == nil {
+		writeErrorLocale(w, r, http.StatusServiceUnavailable, "Installer unavailable", "Installer tidak tersedia")
+		return
+	}
+	lang := i18n.FromRequest(r)
+	var payload struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeError(w, http.StatusBadRequest, i18n.Pick(lang, "Invalid payload", "Payload tidak valid"))
+		return
+	}
+	if err := s.installer.DeleteAVD(r.Context(), payload.Name); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+func (s *Server) handleAVDStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, r)
+		return
+	}
+	if s.installer == nil {
+		writeErrorLocale(w, r, http.StatusServiceUnavailable, "Installer unavailable", "Installer tidak tersedia")
+		return
+	}
+	lang := i18n.FromRequest(r)
+	var payload struct {
+		Name     string `json:"name"`
+		Headless bool   `json:"headless"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeError(w, http.StatusBadRequest, i18n.Pick(lang, "Invalid payload", "Payload tidak valid"))
+		return
+	}
+	if err := s.installer.StartAVD(r.Context(), payload.Name, payload.Headless); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+func (s *Server) handleAVDStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, r)
+		return
+	}
+	if s.installer == nil {
+		writeErrorLocale(w, r, http.StatusServiceUnavailable, "Installer unavailable", "Installer tidak tersedia")
+		return
+	}
+	lang := i18n.FromRequest(r)
+	var payload struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeError(w, http.StatusBadRequest, i18n.Pick(lang, "Invalid payload", "Payload tidak valid"))
+		return
+	}
+	if err := s.installer.StopAVD(r.Context(), payload.Name); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
 func (s *Server) handleSetupComponents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeMethodNotAllowed(w, r)
@@ -2990,6 +3104,8 @@ func canonicalInstallComponent(component string) string {
 		return "cf-doctor"
 	case "sync":
 		return "sync-hosts"
+	case "avd", "emulator", "android-emulator":
+		return "android-avd"
 	default:
 		return component
 	}
@@ -3009,6 +3125,8 @@ func installComponentOrder(canonical string) int {
 		return 50
 	case "android":
 		return 60
+	case "android-avd":
+		return 65
 	case "flutter":
 		return 70
 	case "postgres":
@@ -3065,6 +3183,10 @@ func validateInstallItemLocale(rawComponent, rawVersion, lang string) (component
 		reqVersion = strings.TrimPrefix(reqVersion, "v")
 		if !runtimeVerRe.MatchString(reqVersion) {
 			return "", "", i18n.Pick(lang, "Invalid version parameter format", "Format parameter version tidak valid")
+		}
+	case "android-avd", "avd", "emulator", "android-emulator":
+		if !regexp.MustCompile(`^[a-zA-Z0-9._;/-]{1,96}$`).MatchString(reqVersion) || strings.Contains(reqVersion, "..") {
+			return "", "", i18n.Pick(lang, "Invalid Android AVD package/version format", "Format paket/versi Android AVD tidak valid")
 		}
 	case "zsh", "zsh-p10k":
 		switch strings.ToLower(reqVersion) {
@@ -3330,8 +3452,16 @@ func (s *Server) resolveInstallTask(component, reqVersion string) (taskName stri
 		fn = func(ctx context.Context, cb func(string)) error {
 			return s.installer.InstallAndroidSDK(ctx, cb)
 		}
+	case "android-avd", "avd", "emulator", "android-emulator":
+		ver := reqVersion
+		if ver == "" {
+			ver = "35"
+		}
+		taskName = "Android AVD & Emulator (API " + ver + ")"
+		fn = func(ctx context.Context, cb func(string)) error {
+			return s.installer.InstallAndroidAVD(ctx, cb, ver)
+		}
 	case "flutter":
-		taskName = "Flutter SDK"
 		fn = func(ctx context.Context, cb func(string)) error {
 			return s.installer.InstallFlutter(ctx, cb)
 		}

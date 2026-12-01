@@ -235,18 +235,18 @@ func (t *TUI) renderMenu() {
 	fmt.Printf("      %s└─ Beralih versi Node.js, PHP CLI/FPM, PostgreSQL & Java OpenJDK%s\n", Dim, Reset)
 	fmt.Printf("  %s%s[3]%s 🌐 Web Stack & Domain Lokal (wdev site)\n", Bold, Cyan, Reset)
 	fmt.Printf("      %s└─ Kelola Virtual Host, Nginx, PHP-FPM, Local SSL (mkcert)%s\n", Dim, Reset)
-	fmt.Printf("  %s%s[4]%s 🛠️  Toolchains, Compilers & SDKs\n", Bold, Cyan, Reset)
-	fmt.Printf("      %s└─ Rust & Sccache, Golang, Java, Flutter & Android SDK, Redis%s\n", Dim, Reset)
+	fmt.Printf("  %s%s[4]%s 🛠️ Toolchains, Compilers & SDKs\n", Bold, Cyan, Reset)
+	fmt.Printf("     %s└─ Rust & Sccache, Golang, Java, Flutter, Android SDK & AVD, Redis%s\n", Dim, Reset)
 	fmt.Printf("  %s%s[5]%s 💻 Workspace, ADE & Shell\n", Bold, Cyan, Reset)
-	fmt.Printf("      %s└─ Orca ADE (Desktop / Headless), Oh My Zsh & Tema Prompt%s\n", Dim, Reset)
-	fmt.Printf("  %s%s[6]%s ☁️  Cloudflare Tunnel & DNS\n", Bold, Cyan, Reset)
-	fmt.Printf("      %s└─ Akun, tunnel, eksposur subdomain, DNS, service & diagnostik%s\n", Dim, Reset)
+	fmt.Printf("     %s└─ Orca ADE (Desktop / Headless), Oh My Zsh & Tema Prompt%s\n", Dim, Reset)
+	fmt.Printf("  %s%s[6]%s ☁️ Cloudflare Tunnel & DNS\n", Bold, Cyan, Reset)
+	fmt.Printf("     %s└─ Akun, tunnel, eksposur subdomain, DNS, service & diagnostik%s\n", Dim, Reset)
 	fmt.Printf("  %s%s[7]%s 🌐 PowerDNS & VPS Edge Gateway (Netbird)\n", Bold, Cyan, Reset)
-	fmt.Printf("      %s└─ Authoritative DNS mandiri, domain publik & eksposur port aplikasi%s\n", Dim, Reset)
+	fmt.Printf("     %s└─ Authoritative DNS mandiri, domain publik & eksposur port aplikasi%s\n", Dim, Reset)
 	fmt.Printf("  %s%s[8]%s 🚀 Instalasi Lengkap (Full Auto Setup)\n", Bold, Cyan, Reset)
-	fmt.Printf("      %s└─ Instal seluruh stack developer secara otomatis dari nol (14 langkah)%s\n", Dim, Reset)
-	fmt.Printf("  %s%s[9]%s 📦 Instalasi Komponen Modular (22 Item)\n", Bold, Cyan, Reset)
-	fmt.Printf("      %s└─ Instal atau perbarui komponen tertentu sesuai kebutuhan%s\n", Dim, Reset)
+	fmt.Printf("     %s└─ Instal seluruh stack developer secara otomatis dari nol (14 langkah)%s\n", Dim, Reset)
+	fmt.Printf("  %s%s[9]%s 📦 Instalasi Komponen Modular (23 Item)\n", Bold, Cyan, Reset)
+	fmt.Printf("     %s└─ Instal atau perbarui komponen tertentu sesuai kebutuhan%s\n", Dim, Reset)
 	fmt.Printf("  %s%s[10]%s 🐳 Docker & Compose v5\n", Bold, Cyan, Reset)
 	fmt.Printf("      %s└─ Kelola stack Compose, status container, logs, & instalasi Docker%s\n", Dim, Reset)
 	fmt.Printf("  %s%s[0]%s 🚪 Keluar\n", Bold, Yellow, Reset)
@@ -469,12 +469,13 @@ func (t *TUI) menuToolchains() {
 		fmt.Printf("  %s[3]%s ☕ OpenJDK (Java JDK 21)\n", Bold, Reset)
 		fmt.Printf("  %s[4]%s 🎯 Flutter SDK (Channel Stable)\n", Bold, Reset)
 		fmt.Printf("  %s[5]%s 🤖 Android SDK & Command Line Tools\n", Bold, Reset)
-		fmt.Printf("  %s[6]%s ⚡ Redis / Valkey Cache Server\n", Bold, Reset)
-		fmt.Printf("  %s[7]%s 📦 Dependensi Dasar Sistem (Build Tools & Libs)\n", Bold, Reset)
-		fmt.Printf(" %s[8]%s 📋 Buka Menu Modular Komponen Lengkap (22 Item)\n", Bold, Reset)
+		fmt.Printf("  %s[6]%s 📱 AVD Manager (Emulator, System Image & Virtual Devices)\n", Bold, Reset)
+		fmt.Printf("  %s[7]%s ⚡ Redis / Valkey Cache Server\n", Bold, Reset)
+		fmt.Printf("  %s[8]%s 📦 Dependensi Dasar Sistem (Build Tools & Libs)\n", Bold, Reset)
+		fmt.Printf("  %s[9]%s 📋 Buka Menu Modular Komponen Lengkap (23 Item)\n", Bold, Reset)
 		fmt.Printf("  %s[0]%s Kembali ke Menu Utama\n\n", Bold, Reset)
 
-		c := t.prompt("Pilih opsi [0-8]: ")
+		c := t.prompt("Pilih opsi [0-9]: ")
 		switch c {
 		case "1":
 			t.runTask("Rust & Mold Linker", t.inst.InstallRust)
@@ -489,11 +490,133 @@ func (t *TUI) menuToolchains() {
 		case "5":
 			t.runTask("Android SDK & Tools", t.inst.InstallAndroidSDK)
 		case "6":
-			t.runTask("Redis Cache Server", t.inst.InstallRedis)
+			t.menuAVDManager()
 		case "7":
-			t.runTask("Dependensi Dasar Sistem", t.inst.InstallBase)
+			t.runTask("Redis Cache Server", t.inst.InstallRedis)
 		case "8":
+			t.runTask("Dependensi Dasar Sistem", t.inst.InstallBase)
+		case "9":
 			t.menuModularInstall()
+		case "0", "q", "Q":
+			return
+		}
+	}
+}
+
+func (t *TUI) menuAVDManager() {
+	for {
+		t.Clear()
+		rep := t.inst.GetAVDStatus(context.Background())
+		fmt.Printf("%s%s=== 📱 AVD MANAGER (ANDROID EMULATOR) ===%s\n\n", Bold, Blue, Reset)
+		emuStat := fmt.Sprintf("%sBelum terpasang%s", Red, Reset)
+		if rep.EmulatorInstalled {
+			emuStat = fmt.Sprintf("%sTerpasang%s (v%s)", Green, Reset, rep.EmulatorVersion)
+		}
+		kvmStat := fmt.Sprintf("%sNonaktif%s", Red, Reset)
+		if rep.KVMAvailable {
+			kvmStat = fmt.Sprintf("%sSiap%s", Green, Reset)
+		}
+		fmt.Printf("  SDK Path : %s\n", rep.SDKDir)
+		fmt.Printf("  Emulator : %s | KVM: %s | Images: %d | AVD: %d\n\n", emuStat, kvmStat, len(rep.SystemImages), len(rep.AVDs))
+
+		if len(rep.AVDs) > 0 {
+			fmt.Printf("%sDaftar AVD:%s\n", Bold, Reset)
+			for _, avd := range rep.AVDs {
+				st := Dim + "Berhenti" + Reset
+				if avd.Running {
+					st = Green + "Berjalan (" + avd.ADBSerial + ")" + Reset
+				}
+				fmt.Printf("  - %-18s API %-5s %-10s %d MB  [%s]\n", avd.Name, avd.APILevel, avd.ABI, avd.RAMMB, st)
+			}
+			fmt.Println()
+		}
+
+		fmt.Printf("  %s[1]%s 🚀 Pasang / Perbarui Emulator & System Image\n", Bold, Reset)
+		fmt.Printf("  %s[2]%s ➕ Buat AVD Baru\n", Bold, Reset)
+		fmt.Printf("  %s[3]%s ▶️  Jalankan AVD\n", Bold, Reset)
+		fmt.Printf("  %s[4]%s ⏹️  Hentikan AVD\n", Bold, Reset)
+		fmt.Printf("  %s[5]%s 🗑️  Hapus AVD\n", Bold, Reset)
+		fmt.Printf("  %s[0]%s Kembali\n\n", Bold, Reset)
+
+		c := t.prompt("Pilih opsi [0-5]: ")
+		switch c {
+		case "1":
+			api := t.prompt("API Level [35]: ")
+			if api == "" {
+				api = "35"
+			}
+			t.runTask("Android AVD & Emulator (API "+api+")", func(ctx context.Context, cb installer.LogCallback) error {
+				return t.inst.InstallAndroidAVD(ctx, cb, api)
+			})
+		case "2":
+			if len(rep.SystemImages) == 0 {
+				fmt.Printf("\n%sBelum ada system image terpasang. Pasang lewat opsi [1] terlebih dahulu.%s\n", Yellow, Reset)
+				t.waitEnter()
+				continue
+			}
+			fmt.Printf("\nSystem Image tersedia:\n")
+			for i, img := range rep.SystemImages {
+				fmt.Printf("  [%d] %s\n", i+1, img.Package)
+			}
+			idxStr := t.prompt("Pilih nomor image [1]: ")
+			idx := 0
+			if idxStr != "" {
+				if n, err := fmt.Sscanf(idxStr, "%d", &idx); n == 1 && err == nil {
+					idx--
+				} else {
+					idx = 0
+				}
+			}
+			if idx < 0 || idx >= len(rep.SystemImages) {
+				idx = 0
+			}
+			name := t.prompt("Nama AVD (contoh: flutter_dev): ")
+			dev := t.prompt("Profil perangkat [pixel_4]: ")
+			if dev == "" {
+				dev = "pixel_4"
+			}
+			ramStr := t.prompt("RAM MB [1536]: ")
+			ram := 1536
+			if ramStr != "" {
+				_, _ = fmt.Sscanf(ramStr, "%d", &ram)
+			}
+			avd, err := t.inst.CreateAVD(context.Background(), installer.CreateAVDRequest{
+				Name:        name,
+				SystemImage: rep.SystemImages[idx].Package,
+				Device:      dev,
+				RAMMB:       ram,
+			})
+			if err != nil {
+				fmt.Printf("\n%s[FAIL] %v%s\n", Red, err, Reset)
+			} else {
+				fmt.Printf("\n%s[OK] AVD '%s' berhasil dibuat.%s\n", Green, avd.Name, Reset)
+			}
+			t.waitEnter()
+		case "3":
+			name := t.prompt("Nama AVD yang dijalankan: ")
+			hl := strings.EqualFold(t.prompt("Headless tanpa jendela GUI? [y/N]: "), "y")
+			if err := t.inst.StartAVD(context.Background(), name, hl); err != nil {
+				fmt.Printf("\n%s[FAIL] %v%s\n", Red, err, Reset)
+			} else {
+				fmt.Printf("\n%s[OK] Emulator AVD '%s' dijalankan.%s\n", Green, name, Reset)
+			}
+			t.waitEnter()
+		case "4":
+			name := t.prompt("Nama AVD yang dihentikan: ")
+			if err := t.inst.StopAVD(context.Background(), name); err != nil {
+				fmt.Printf("\n%s[FAIL] %v%s\n", Red, err, Reset)
+			} else {
+				fmt.Printf("\n%s[OK] AVD '%s' dihentikan.%s\n", Green, name, Reset)
+			}
+			t.waitEnter()
+		case "5":
+			name := t.prompt("Nama AVD yang dihapus: ")
+			if err := t.inst.DeleteAVD(context.Background(), name); err != nil {
+				fmt.Printf("\n%s[FAIL] %v%s\n", Red, err, Reset)
+			} else {
+				fmt.Printf("\n%s[OK] AVD '%s' dihapus.%s\n", Green, name, Reset)
+			}
+			t.waitEnter()
 		case "0", "q", "Q":
 			return
 		}
@@ -810,11 +933,11 @@ func (t *TUI) menuFullInstall() {
 	}
 }
 
-// 9. INSTALASI KOMPONEN MODULAR (22 ITEM)
+// 9. INSTALASI KOMPONEN MODULAR (23 ITEM)
 func (t *TUI) menuModularInstall() {
 	for {
 		t.Clear()
-		fmt.Printf("%s%s=== [9] INSTALASI KOMPONEN MODULAR (22 ITEM) ===%s\n\n", Bold, Blue, Reset)
+		fmt.Printf("%s%s=== [9] INSTALASI KOMPONEN MODULAR (23 ITEM) ===%s\n\n", Bold, Blue, Reset)
 		fmt.Printf("%sCore & Build Tools:%s\n", Bold, Reset)
 		fmt.Printf("  %s[1]%s  Dependensi Dasar Sistem (Build Tools, curl, git, lib)\n", Cyan, Reset)
 		fmt.Printf("  %s[2]%s  Node.js (multi-versi via wdev switch node)\n", Cyan, Reset)
@@ -824,6 +947,7 @@ func (t *TUI) menuModularInstall() {
 		fmt.Printf("%sMobile & SDKs:%s\n", Bold, Reset)
 		fmt.Printf("  %s[6]%s  Android SDK & Command Line Tools\n", Cyan, Reset)
 		fmt.Printf("  %s[7]%s  Flutter SDK (Channel Stable)\n", Cyan, Reset)
+		fmt.Printf("  %s[23]%s Android AVD & Emulator (System Image API 35)\n", Cyan, Reset)
 		fmt.Printf("%sDatabase & Cache:%s\n", Bold, Reset)
 		fmt.Printf("  %s[8]%s  PostgreSQL Server & Konfigurasi (Multi-versi)\n", Cyan, Reset)
 		fmt.Printf("  %s[9]%s  Redis / Valkey Cache Server\n", Cyan, Reset)
@@ -844,7 +968,7 @@ func (t *TUI) menuModularInstall() {
 		fmt.Printf("  %s[22]%s Docker Engine & Compose v5 (Repo Resmi Docker)\n", Cyan, Reset)
 		fmt.Printf("  %s[0]%s  Kembali ke Menu Utama\n\n", Yellow, Reset)
 
-		c := t.prompt("Pilih komponen [0-22]: ")
+		c := t.prompt("Pilih komponen [0-23]: ")
 		switch c {
 		case "1":
 			t.runTask("Dependensi Dasar Sistem", t.inst.InstallBase)
@@ -904,6 +1028,10 @@ func (t *TUI) menuModularInstall() {
 			})
 		case "22":
 			t.runTask("Docker Engine & Compose v5", t.inst.InstallDocker)
+		case "23":
+			t.runTask("Android AVD & Emulator (API 35)", func(ctx context.Context, cb installer.LogCallback) error {
+				return t.inst.InstallAndroidAVD(ctx, cb, "35")
+			})
 		case "0", "q", "Q":
 			return
 		}

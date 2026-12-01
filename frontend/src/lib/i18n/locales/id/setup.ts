@@ -153,7 +153,11 @@ export const setupId: WidenStrings<typeof setupEn> = {
 			label: 'Docker Engine & Compose v5',
 			description: 'Container runtime Docker & plugin Compose v5 dari repositori resmi Docker.'
 		},
-		android: { label: 'Android SDK & Tools', description: 'Command-line tools, platform-tools, dan build-tools.' },
+		android: { label: 'Android SDK & Tools', description: 'Command-line tools, platform-tools, and build-tools.' },
+		'android-avd': {
+			label: 'Android AVD & Emulator',
+			description: 'Android Emulator dan System Image untuk menjalankan perangkat virtual.'
+		},
 		flutter: { label: 'Flutter SDK', description: 'Framework UI untuk Android, Web, dan Linux desktop.' },
 		netbird: {
 			label: 'NetBird Mesh VPN',

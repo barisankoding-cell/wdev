@@ -79,9 +79,10 @@ func auditSearchDirs(home string) []string {
 		"/snap/bin",
 		"/usr/local/go/bin", "/usr/local/cargo/bin",
 		"/usr/local/flutter/bin",
-		"/usr/local/lib/nodejs/current/bin",
-		"/usr/local/android-sdk/platform-tools",
-		"/usr/local/android-sdk/cmdline-tools/latest/bin",
+	"/usr/local/lib/nodejs/current/bin",
+	"/usr/local/android-sdk/emulator",
+	"/usr/local/android-sdk/platform-tools",
+	"/usr/local/android-sdk/cmdline-tools/latest/bin",
 	}
 	if home != "" {
 		dirs = append(dirs,
