@@ -554,16 +554,6 @@ func (m *Manager) RecordAttack(ctx context.Context, ev Event) (bool, error) {
 		ev.CountryCode = ResolveCountry(ip)
 	}
 
-	// Trigger async country resolution jika belum diketahui dan backfill SQLite saat selesai
-	if ev.CountryCode == "EXT" {
-		st := m.store
-		FetchCountryAsync(ip, func(code string) {
-			if st != nil {
-				_ = st.UpdateSecurityEventCountry(ip, code)
-			}
-		})
-	}
-
 	// Cek apakah IP sudah diblokir
 	isBlocked := false
 	if m.store != nil {
@@ -636,6 +626,13 @@ func (m *Manager) RecordAttack(ctx context.Context, ev Event) (bool, error) {
 
 	// Simpan event ke SQLite
 	if m.store != nil {
+		// Periksa ulang cache GeoIP jika sudah terisi saat proses evaluasi berlangsung
+		if ev.CountryCode == "EXT" {
+			if resolved := ResolveCountry(ip); resolved != "" && resolved != "EXT" {
+				ev.CountryCode = resolved
+			}
+		}
+
 		recID, err := m.store.SaveSecurityEvent(store.SecurityEventRecord{
 			Timestamp:   ev.Timestamp,
 			SourceIP:    ev.SourceIP,
@@ -650,6 +647,16 @@ func (m *Manager) RecordAttack(ctx context.Context, ev Event) (bool, error) {
 			return shouldBan || isBlocked, err
 		}
 		ev.ID = recID
+	}
+
+	// Trigger async country resolution setelah row tersimpan di SQLite agar backfill tidak kalah cepat
+	if ev.CountryCode == "EXT" {
+		st := m.store
+		FetchCountryAsync(ip, func(code string) {
+			if st != nil {
+				_ = st.UpdateSecurityEventCountry(ip, code)
+			}
+		})
 	}
 
 	if wID := watcherIDForAttackType(ev.AttackType); wID == "panel_auth" || wID == "panel_scanner" {

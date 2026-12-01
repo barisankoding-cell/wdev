@@ -15,7 +15,7 @@ const maxGeoCacheEntries = 4096
 
 var (
 	geoCache    = make(map[string]string)
-	geoInFlight = make(map[string]bool)
+	geoInFlight = make(map[string][]func(string))
 	geoCacheMu  sync.RWMutex
 	httpClient  = &http.Client{
 		Timeout: 1500 * time.Millisecond,
@@ -124,19 +124,42 @@ func FetchCountryAsync(ipStr string, onResolved func(country string)) {
 		}
 		return
 	}
-	if geoInFlight[ip] {
+	if callbacks, inFlight := geoInFlight[ip]; inFlight {
+		if onResolved != nil {
+			geoInFlight[ip] = append(callbacks, onResolved)
+		}
 		geoCacheMu.Unlock()
 		return
 	}
-	geoInFlight[ip] = true
+	var cbs []func(string)
+	if onResolved != nil {
+		cbs = []func(string){onResolved}
+	}
+	geoInFlight[ip] = cbs
 	baseURL := geoLookupURLPrefix
 	geoCacheMu.Unlock()
 
 	go func() {
+		var resolvedCode string
 		defer func() {
 			geoCacheMu.Lock()
+			callbacks := geoInFlight[ip]
 			delete(geoInFlight, ip)
+			if resolvedCode != "" {
+				if len(geoCache) >= maxGeoCacheEntries {
+					geoCache = make(map[string]string)
+				}
+				geoCache[ip] = resolvedCode
+			}
 			geoCacheMu.Unlock()
+
+			if resolvedCode != "" {
+				for _, cb := range callbacks {
+					if cb != nil {
+						cb(resolvedCode)
+					}
+				}
+			}
 		}()
 
 		if baseURL == "" {
@@ -174,15 +197,7 @@ func FetchCountryAsync(ipStr string, onResolved func(country string)) {
 			if code == "" {
 				return
 			}
-			geoCacheMu.Lock()
-			if len(geoCache) >= maxGeoCacheEntries {
-				geoCache = make(map[string]string)
-			}
-			geoCache[ip] = code
-			geoCacheMu.Unlock()
-			if onResolved != nil {
-				onResolved(code)
-			}
+			resolvedCode = code
 		}
 	}()
 }

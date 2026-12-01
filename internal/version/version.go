@@ -4,4 +4,4 @@
 package version
 
 // Version adalah versi rilis wdev saat ini.
-var Version = "2.15.0"
+var Version = "2.16.0"

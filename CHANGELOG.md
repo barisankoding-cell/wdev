@@ -1,5 +1,14 @@
 # Changelog
 
+## [v2.16.0] - 2026-12-01
+
+### 🚀 Fitur Baru
+- feat(avd): tambah manajer AVD & Android Emulator (33825d5)
+- feat(windev): tambah dukungan NASM untuk Rust dan bersihkan PATH usang (6d4dd46)
+
+### 🐛 Perbaikan Bug
+- fix(rust): pastikan default toolchain rustup dan env kanonis di Windows (c0495cf)
+
 ## [v2.15.0] - 2026-11-30
 
 ### 🚀 Fitur Baru
