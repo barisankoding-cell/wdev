@@ -1,5 +1,9 @@
 # Changelog
 
+## [v2.16.1] - 2026-12-01
+
+- Pembaruan rutin dan perbaikan sistem.
+
 ## [v2.16.0] - 2026-12-01
 
 ### 🚀 Fitur Baru
