@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -88,6 +90,12 @@ func (o osReleaseInfo) debianCodename() string {
 		}
 	case "ubuntu":
 		switch o.VersionID {
+		case "26.04":
+			return "resolute"
+		case "25.10":
+			return "questing"
+		case "25.04":
+			return "plucky"
 		case "24.04":
 			return "noble"
 		case "22.04":
@@ -284,7 +292,184 @@ func (inst *Installer) ensurePGDGRepo(ctx context.Context, cb LogCallback) bool 
 	return false
 }
 
-// ensurePHPRepo menyiapkan repositori resmi PHP (Sury untuk Debian, PPA Ondřej untuk Ubuntu, Remi untuk Fedora/RHEL).
+type phpAptRepoSpec struct {
+	label       string
+	baseURL     string
+	repoURI     string
+	keyURL      string
+	keyringPath string
+	listPath    string
+}
+
+func phpAptRepoCandidates(osInfo osReleaseInfo) []phpAptRepoSpec {
+	sury := phpAptRepoSpec{
+		label:       "Sury DEB (packages.sury.org)",
+		baseURL:     "https://packages.sury.org/php",
+		repoURI:     "https://packages.sury.org/php/",
+		keyURL:      "https://packages.sury.org/php/apt.gpg",
+		keyringPath: "/etc/apt/keyrings/sury-php.gpg",
+		listPath:    "/etc/apt/sources.list.d/sury-php.list",
+	}
+	if !osInfo.isUbuntuBased() {
+		return []phpAptRepoSpec{sury}
+	}
+	ondrejPPA := phpAptRepoSpec{
+		label:       "PPA Ondřej Surý (Launchpad)",
+		baseURL:     "https://ppa.launchpadcontent.net/ondrej/php/ubuntu",
+		repoURI:     "https://ppa.launchpadcontent.net/ondrej/php/ubuntu",
+		keyURL:      "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xB8DC7E53946656EFBCE4C1DD71DAEAAB4AD4CAB6",
+		keyringPath: "/etc/apt/keyrings/ondrej-php.gpg",
+		listPath:    "/etc/apt/sources.list.d/ondrej-php.list",
+	}
+	// Pada Ubuntu 26.04 (resolute) ke atas, Launchpad PPA ondrej/php memiliki indeks Packages 0 byte;
+	// packages.sury.org/php secara aktif menerbitkan paket PHP untuk Ubuntu LTS maupun Debian.
+	return []phpAptRepoSpec{sury, ondrejPPA}
+}
+
+// parseInReleaseHasPackages memverifikasi apakah berkas InRelease/Release APT memiliki
+// indeks paket non-kosong untuk komponen dan arsitektur tertentu.
+func parseInReleaseHasPackages(content, component, arch string) bool {
+	if component == "" || arch == "" {
+		return false
+	}
+	rawTarget := component + "/binary-" + arch + "/Packages"
+	compressedTargets := map[string]bool{
+		rawTarget + ".xz":  true,
+		rawTarget + ".gz":  true,
+		rawTarget + ".bz2": true,
+		rawTarget + ".zst": true,
+	}
+
+	var sawEmptyRaw, sawNonEmptyRaw bool
+	var maxCompressed int64
+
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			continue
+		}
+		size, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		path := fields[2]
+		if path == rawTarget {
+			if size > 0 {
+				sawNonEmptyRaw = true
+			} else {
+				sawEmptyRaw = true
+			}
+		} else if compressedTargets[path] && size > maxCompressed {
+			maxCompressed = size
+		}
+	}
+
+	if sawEmptyRaw {
+		return false
+	}
+	if sawNonEmptyRaw {
+		return true
+	}
+	return maxCompressed > 64
+}
+
+// aptRepoHasPackages memeriksa apakah repositori APT menyediakan paket biner non-kosong
+// untuk codename dan arsitektur target. Nilai defEmpty true menandakan server merespons
+// secara definitif bahwa indeks tidak tersedia (404/410 atau Packages 0 byte).
+func aptRepoHasPackages(ctx context.Context, baseURL, codename, component, arch string) (hasPackages bool, defEmpty bool) {
+	base := strings.TrimRight(baseURL, "/")
+	client := &http.Client{Timeout: 8 * time.Second}
+	sawDefinitiveResponse := false
+
+	for _, relFile := range []string{"InRelease", "Release"} {
+		reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		reqURL := fmt.Sprintf("%s/dists/%s/%s", base, codename, relFile)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, reqURL, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		req.Header.Set("User-Agent", "wdev-installer")
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		resp.Body.Close()
+		cancel()
+
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			sawDefinitiveResponse = true
+			continue
+		}
+		if resp.StatusCode != http.StatusOK || readErr != nil {
+			continue
+		}
+		if parseInReleaseHasPackages(string(body), component, arch) {
+			return true, false
+		}
+		return false, true
+	}
+
+	return false, sawDefinitiveResponse
+}
+
+// parseAptPolicyCandidate mengekstrak kandidat versi dari output `LC_ALL=C apt-cache policy <pkg>`.
+func parseAptPolicyCandidate(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "Candidate:") {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) >= 2 && fields[1] != "" && fields[1] != "(none)" {
+			return fields[1]
+		}
+	}
+	return ""
+}
+
+func aptPackageCandidate(ctx context.Context, pkgName string) string {
+	cmd := exec.CommandContext(ctx, "apt-cache", "policy", pkgName)
+	cmd.Env = withEnvOverrides(os.Environ(), [][2]string{{"LC_ALL", "C"}, {"LANG", "C"}})
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	return parseAptPolicyCandidate(string(out))
+}
+
+var aptPHPFpmSearchRe = regexp.MustCompile(`^php([0-9]+\.[0-9]+)-fpm\b`)
+
+// parseAptAvailablePHPVersions mengekstrak daftar versi PHP-FPM yang tersedia dari output `apt-cache search`.
+func parseAptAvailablePHPVersions(out string) []string {
+	seen := make(map[string]bool)
+	var vers []string
+	for _, line := range strings.Split(out, "\n") {
+		m := aptPHPFpmSearchRe.FindStringSubmatch(strings.TrimSpace(line))
+		if len(m) >= 2 && !seen[m[1]] {
+			seen[m[1]] = true
+			vers = append(vers, m[1])
+		}
+	}
+	sort.Slice(vers, func(i, j int) bool {
+		return compareVersions(vers[i], vers[j]) > 0
+	})
+	return vers
+}
+
+func availableAptPHPVersions(ctx context.Context) []string {
+	cmd := exec.CommandContext(ctx, "apt-cache", "search", "--names-only", `^php[0-9]+\.[0-9]+-fpm$`)
+	cmd.Env = withEnvOverrides(os.Environ(), [][2]string{{"LC_ALL", "C"}, {"LANG", "C"}})
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil
+	}
+	return parseAptAvailablePHPVersions(string(out))
+}
+
+// ensurePHPRepo menyiapkan repositori resmi PHP (Sury DEB untuk Debian & Ubuntu LTS, PPA Ondřej sebagai fallback Ubuntu, Remi untuk Fedora/RHEL).
 func (inst *Installer) ensurePHPRepo(ctx context.Context, cb LogCallback, ver string) bool {
 	osInfo := readOSRelease()
 	if inst.isDebian {
@@ -293,37 +478,57 @@ func (inst *Installer) ensurePHPRepo(ctx context.Context, cb LogCallback, ver st
 			cb("[WARN] Codename Debian/Ubuntu tidak terdeteksi, menggunakan repo PHP bawaan distro.")
 			return false
 		}
-		if osInfo.isUbuntuBased() {
-			keyring := "/etc/apt/keyrings/ondrej-php.gpg"
-			cb("Menyiapkan repositori resmi PHP (PPA Ondřej Surý untuk Ubuntu)...")
-			keyURL := "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xB8DC7E53946656EFBCE4C1DD71DAEAAB4AD4CAB6"
-			if err := inst.ensureGPGKeyring(ctx, cb, keyURL, keyring); err != nil {
-				cb(fmt.Sprintf("[WARN] Gagal menyiapkan kunci PPA Ondřej (%v), fallback ke repo distro.", err))
-				return false
+		arch := dpkgArch()
+		candidates := phpAptRepoCandidates(osInfo)
+		needRepoCleanUpdate := false
+
+		for _, repo := range candidates {
+			cb(fmt.Sprintf("Memeriksa ketersediaan paket PHP pada %s (%s/%s)...", repo.label, codename, arch))
+			hasPkgs, defEmpty := aptRepoHasPackages(ctx, repo.baseURL, codename, "main", arch)
+			if !hasPkgs {
+				if defEmpty {
+					cb(fmt.Sprintf("[INFO] %s belum menyediakan paket PHP untuk %s (%s).", repo.label, codename, arch))
+					if _, statErr := os.Stat(repo.listPath); statErr == nil {
+						_ = inst.runCmd(ctx, cb, "rm", "-f", repo.listPath)
+						needRepoCleanUpdate = true
+					}
+				} else {
+					cb(fmt.Sprintf("[WARN] Gagal memeriksa indeks %s, mencoba alternatif...", repo.label))
+				}
+				continue
 			}
-			listContent := fmt.Sprintf("deb [signed-by=%s] https://ppa.launchpadcontent.net/ondrej/php/ubuntu %s main\n", keyring, codename)
-			if err := inst.writeSystemFile(ctx, cb, "/etc/apt/sources.list.d/ondrej-php.list", []byte(listContent), "644"); err != nil {
-				return false
+
+			cb(fmt.Sprintf("Menyiapkan repositori resmi PHP (%s)...", repo.label))
+			if err := inst.ensureGPGKeyring(ctx, cb, repo.keyURL, repo.keyringPath); err != nil {
+				cb(fmt.Sprintf("[WARN] Gagal menyiapkan kunci %s (%v), mencoba alternatif...", repo.label, err))
+				continue
 			}
-		} else {
-			keyring := "/etc/apt/keyrings/sury-php.gpg"
-			cb("Menyiapkan repositori resmi PHP (Sury DEB untuk Debian)...")
-			if err := inst.ensureGPGKeyring(ctx, cb, "https://packages.sury.org/php/apt.gpg", keyring); err != nil {
-				cb(fmt.Sprintf("[WARN] Gagal menyiapkan kunci Sury PHP (%v), fallback ke repo distro.", err))
-				return false
+			listContent := fmt.Sprintf("deb [signed-by=%s] %s %s main\n", repo.keyringPath, repo.repoURI, codename)
+			if err := inst.writeSystemFile(ctx, cb, repo.listPath, []byte(listContent), "644"); err != nil {
+				cb(fmt.Sprintf("[WARN] Gagal menulis %s (%v), mencoba alternatif...", repo.listPath, err))
+				continue
 			}
-			listContent := fmt.Sprintf("deb [signed-by=%s] https://packages.sury.org/php/ %s main\n", keyring, codename)
-			if err := inst.writeSystemFile(ctx, cb, "/etc/apt/sources.list.d/sury-php.list", []byte(listContent), "644"); err != nil {
-				return false
+			for _, other := range candidates {
+				if other.listPath != repo.listPath {
+					if _, statErr := os.Stat(other.listPath); statErr == nil {
+						_ = inst.runCmd(ctx, cb, "rm", "-f", other.listPath)
+					}
+				}
 			}
+			if err := inst.runCmd(ctx, cb, "apt-get", "update", "-y"); err != nil {
+				cb(fmt.Sprintf("[WARN] apt-get update %s gagal (%v), membersihkan %s...", repo.label, err, repo.listPath))
+				_ = inst.runCmd(ctx, cb, "rm", "-f", repo.listPath)
+				needRepoCleanUpdate = true
+				continue
+			}
+			return true
 		}
-		if err := inst.runCmd(ctx, cb, "apt-get", "update", "-y"); err != nil {
-			cb(fmt.Sprintf("[WARN] apt-get update repo PHP gagal (%v), fallback ke repo distro.", err))
-			_ = inst.runCmd(ctx, cb, "rm", "-f", "/etc/apt/sources.list.d/ondrej-php.list", "/etc/apt/sources.list.d/sury-php.list")
+
+		if needRepoCleanUpdate {
 			_ = inst.runCmd(ctx, cb, "apt-get", "update", "-y")
-			return false
 		}
-		return true
+		cb(fmt.Sprintf("[WARN] Repositori PHP eksternal tidak tersedia untuk %s (%s), fallback ke repo distro.", codename, arch))
+		return false
 	}
 
 	if inst.pkgMgr == "dnf" || inst.pkgMgr == "yum" {

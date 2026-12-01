@@ -27,6 +27,7 @@ const (
 	orcaPairingModeAuto   = "auto"
 	orcaPairingModeLocal  = "local"
 	orcaPairingModeVPN    = "vpn"
+	orcaPairingModeDomain = "domain"
 	orcaPairingModeCustom = "custom"
 )
 
@@ -81,6 +82,8 @@ func normalizeOrcaPairingMode(raw string) (string, bool) {
 		return orcaPairingModeLocal, true
 	case orcaPairingModeVPN:
 		return orcaPairingModeVPN, true
+	case orcaPairingModeDomain:
+		return orcaPairingModeDomain, true
 	case orcaPairingModeCustom:
 		return orcaPairingModeCustom, true
 	default:
@@ -218,6 +221,22 @@ func (s *Server) resolveOrcaPairingTarget(mode, customAddr, lanIP, vpnIP, lang s
 			return "", errors.New(i18n.Pick(lang, "VPN IP (NetBird / Tailscale) is not detected on this server", "IP VPN (NetBird / Tailscale) tidak terdeteksi di server ini"))
 		}
 		return vpnIP, nil
+	case orcaPairingModeDomain:
+		dom, sslOn, _, _ := s.loadOrcaDomainConfig()
+		if dom == "" {
+			if _, _, detectedProxy, detectedSite := s.detectExistingOrcaDomain(); detectedProxy != "" {
+				dom = detectedProxy
+				sslOn = detectedSite != nil && (detectedSite.SSLEnabled || (s.pdnsMgr != nil && s.pdnsMgr.GetMode() == "edge" && detectedSite.ExposedTo != ""))
+			}
+		}
+		if dom == "" {
+			return "", errors.New(i18n.Pick(lang, "No Orca ADE domain is configured. Bind a domain in Orca Domain settings first.", "Belum ada domain Orca ADE yang dikonfigurasi. Ikat domain terlebih dahulu di pengaturan Domain Orca."))
+		}
+		scheme := "wss"
+		if !sslOn {
+			scheme = "ws"
+		}
+		return scheme + "://" + dom, nil
 	case orcaPairingModeCustom:
 		return validateOrcaCustomAddress(customAddr, lang)
 	default:
@@ -416,7 +435,7 @@ func (s *Server) handleWorkspaceOrcaPairing(w http.ResponseWriter, r *http.Reque
 
 		mode, ok := normalizeOrcaPairingMode(payload.Mode)
 		if !ok {
-			writeError(w, http.StatusBadRequest, i18n.Pick(lang, "Invalid pairing address mode (use auto, local, vpn, or custom)", "Mode alamat pairing tidak valid (gunakan auto, local, vpn, atau custom)"))
+			writeError(w, http.StatusBadRequest, i18n.Pick(lang, "Invalid pairing address mode (use auto, local, vpn, domain, or custom)", "Mode alamat pairing tidak valid (gunakan auto, local, vpn, domain, atau custom)"))
 			return
 		}
 
@@ -482,7 +501,7 @@ func (s *Server) handleWorkspaceOrcaPairing(w http.ResponseWriter, r *http.Reque
 				writeError(w, status, outcome.state.MobileError)
 				return
 			}
-			if outcome.runtimeRejected && mode == orcaPairingModeCustom {
+			if outcome.runtimeRejected && (mode == orcaPairingModeCustom || mode == orcaPairingModeDomain) {
 				writeError(w, http.StatusBadRequest, outcome.state.Error)
 				return
 			}

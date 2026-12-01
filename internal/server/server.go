@@ -193,6 +193,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/avd/start", s.handleAVDStart)
 	s.mux.HandleFunc("/api/avd/stop", s.handleAVDStop)
 	s.mux.HandleFunc("/api/workspace/status", s.handleWorkspaceStatus)
+	s.mux.HandleFunc("/api/workspace/orca-domain", s.handleOrcaDomain)
 	s.mux.HandleFunc("/api/workspace/orca-pairing", s.handleWorkspaceOrcaPairing)
 	s.mux.HandleFunc("/api/workspace/orca-ai", s.handleWorkspaceOrcaAI)
 	s.mux.HandleFunc("/api/workspace/orca-ai/models", s.handleWorkspaceOrcaAIModels)
@@ -1773,6 +1774,7 @@ func (s *Server) handleSiteDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.clearOrcaDomainIfMatchesHost(domain)
 
 	resp := map[string]any{"status": "deleted"}
 	mode := "local"
@@ -2226,6 +2228,10 @@ func (s *Server) handleCFUnexpose(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.clearOrcaDomainIfMatchesHost(payload.LocalDomain)
+	if res != nil && res.PublicHost != "" {
+		s.clearOrcaDomainIfMatchesHost(res.PublicHost)
+	}
 	writeJSON(w, http.StatusOK, res)
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
@@ -2456,6 +2462,7 @@ func (s *Server) handleCFProfileDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.clearOrcaDomainIfUsesCFProfile(payload.Name)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -4236,6 +4243,14 @@ func (s *Server) handleWorkspaceStatus(w http.ResponseWriter, r *http.Request) {
 		MobileError          string                            `json:"mobile_error,omitempty"`
 		LocalIP              string                            `json:"local_ip,omitempty"`
 		VPNIP                string                            `json:"vpn_ip,omitempty"`
+		Domain               string                            `json:"domain,omitempty"`
+		DomainURL            string                            `json:"domain_url,omitempty"`
+		DomainWSURL          string                            `json:"domain_ws_url,omitempty"`
+		DomainSSL            bool                              `json:"domain_ssl"`
+		DomainSSLMode        string                            `json:"domain_ssl_mode,omitempty"`
+		DomainSSLProvider    string                            `json:"domain_ssl_provider,omitempty"`
+		DomainCFProfile      string                            `json:"domain_cf_profile,omitempty"`
+		DomainCFActive       bool                              `json:"domain_cf_active,omitempty"`
 		CommitAI             *installer.OrcaCommitAISummary    `json:"commit_ai,omitempty"`
 		SyncStatus           *installer.OrcaCommitAISyncStatus `json:"sync_status,omitempty"`
 	}
@@ -4321,19 +4336,15 @@ func (s *Server) handleWorkspaceStatus(w http.ResponseWriter, r *http.Request) {
 				for _, t := range rt.Transports {
 					if t.Kind == "websocket" {
 						data.Orca.Endpoint = t.Endpoint
-						parts := strings.Split(t.Endpoint, ":")
-						if len(parts) >= 3 {
-							pStr := strings.TrimRight(parts[2], "/")
-							if p, err := strconv.Atoi(pStr); err == nil {
-								data.Orca.Port = p
-							}
+						if p := extractPortFromEndpoint(t.Endpoint); p > 0 {
+							data.Orca.Port = p
 						}
 					}
 				}
 			}
 		}
 		if data.Orca.Port == 0 {
-			data.Orca.Port = 6768
+			data.Orca.Port = s.orcaPortNumber()
 		}
 
 		pairCtx, pairCancel := context.WithTimeout(r.Context(), 4*time.Second)
@@ -4350,6 +4361,54 @@ func (s *Server) handleWorkspaceStatus(w http.ResponseWriter, r *http.Request) {
 		if pairState.Endpoint != "" {
 			data.Orca.Endpoint = pairState.Endpoint
 		}
+	} else {
+		data.Orca.Port = s.orcaPortNumber()
+	}
+
+	orcaDom, orcaDomSSL, orcaDomSSLMode, orcaDomCFProf := s.loadOrcaDomainConfig()
+	_, isOrcaDomBound, detectedOrcaProxy, detectedOrcaSite := s.detectExistingProxyDomainForPort(orcaDom, data.Orca.Port)
+	effectiveOrcaDom := orcaDom
+	if effectiveOrcaDom == "" && detectedOrcaProxy != "" {
+		effectiveOrcaDom = detectedOrcaProxy
+		if detectedOrcaSite != nil {
+			orcaDomSSL = detectedOrcaSite.SSLEnabled || (s.pdnsMgr != nil && s.pdnsMgr.GetMode() == "edge" && detectedOrcaSite.ExposedTo != "")
+			if detectedOrcaSite.SSLProvider != "" {
+				orcaDomSSLMode = detectedOrcaSite.SSLProvider
+			} else if orcaDomSSL && s.pdnsMgr != nil && s.pdnsMgr.GetMode() == "edge" && detectedOrcaSite.ExposedTo != "" {
+				orcaDomSSLMode = "edge"
+			}
+		}
+	}
+	if effectiveOrcaDom != "" {
+		scheme := "http"
+		wsScheme := "ws"
+		if orcaDomSSL {
+			scheme = "https"
+			wsScheme = "wss"
+		}
+		data.Orca.Domain = effectiveOrcaDom
+		data.Orca.DomainURL = fmt.Sprintf("%s://%s", scheme, effectiveOrcaDom)
+		data.Orca.DomainWSURL = fmt.Sprintf("%s://%s", wsScheme, effectiveOrcaDom)
+		data.Orca.DomainSSL = orcaDomSSL
+		data.Orca.DomainSSLMode = orcaDomSSLMode
+		if !isOrcaDomBound && detectedOrcaSite != nil && detectedOrcaSite.SSLProvider != "" {
+			data.Orca.DomainSSLProvider = detectedOrcaSite.SSLProvider
+		} else if orcaDomSSLMode != "" && orcaDomSSLMode != "none" {
+			data.Orca.DomainSSLProvider = orcaDomSSLMode
+		}
+		if s.cfMgr != nil {
+			cfSum := s.detectPortCFSummary(effectiveOrcaDom, detectedOrcaProxy, data.Orca.Port, "")
+			if cfSum.Exposure != nil && (strings.EqualFold(cfSum.Exposure.PublicHost, effectiveOrcaDom) || strings.EqualFold(cfSum.Exposure.LocalDomain, effectiveOrcaDom)) {
+				if data.Orca.DomainSSLProvider == "" && orcaDomSSL {
+					data.Orca.DomainSSLProvider = "cloudflare"
+				}
+				if orcaDomCFProf == "" {
+					orcaDomCFProf = cfSum.Exposure.Profile
+				}
+				data.Orca.DomainCFActive = cfSum.Exposure.Active
+			}
+		}
+		data.Orca.DomainCFProfile = orcaDomCFProf
 	}
 	data.Orca.CommitAI = installer.GetOrcaCommitAISummary(r.Context())
 	if syncStatus, syncErr := installer.GetOrcaCommitAISyncStatus(r.Context()); syncErr == nil && syncStatus != nil && syncStatus.Managed {

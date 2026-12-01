@@ -1,6 +1,8 @@
 package installer
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -27,6 +29,18 @@ func TestOSReleaseHelpers(t *testing.T) {
 			info:     osReleaseInfo{ID: "ubuntu", IDLike: "debian", VersionID: "24.04", VersionCodename: "noble"},
 			ubuntu:   true,
 			codename: "noble",
+		},
+		{
+			name:     "Pop!_OS 26.04",
+			info:     osReleaseInfo{ID: "pop", IDLike: "ubuntu debian", VersionID: "26.04", VersionCodename: "resolute", UbuntuCodename: "resolute"},
+			ubuntu:   true,
+			codename: "resolute",
+		},
+		{
+			name:     "Ubuntu 26.04 version fallback",
+			info:     osReleaseInfo{ID: "ubuntu", VersionID: "26.04"},
+			ubuntu:   true,
+			codename: "resolute",
 		},
 		{
 			name:     "Linux Mint",
@@ -186,5 +200,138 @@ func TestNetbirdRepoHelpers(t *testing.T) {
 	}
 	if HasNewerVersion("0.83.2", "0.83.2") {
 		t.Fatal("expected same netbird version not to report update")
+	}
+}
+
+func TestPHPAptRepoCandidates(t *testing.T) {
+	pop := osReleaseInfo{ID: "pop", IDLike: "ubuntu debian", VersionID: "26.04", UbuntuCodename: "resolute"}
+	popRepos := phpAptRepoCandidates(pop)
+	if len(popRepos) != 2 {
+		t.Fatalf("expected 2 PHP repo candidates for Ubuntu-based OS, got %d", len(popRepos))
+	}
+	if popRepos[0].baseURL != "https://packages.sury.org/php" {
+		t.Fatalf("expected Sury DEB first for Ubuntu-based OS, got %q", popRepos[0].baseURL)
+	}
+	if popRepos[1].baseURL != "https://ppa.launchpadcontent.net/ondrej/php/ubuntu" {
+		t.Fatalf("expected Ondrej PPA fallback second, got %q", popRepos[1].baseURL)
+	}
+
+	deb := osReleaseInfo{ID: "debian", VersionID: "12", VersionCodename: "bookworm"}
+	debRepos := phpAptRepoCandidates(deb)
+	if len(debRepos) != 1 || debRepos[0].baseURL != "https://packages.sury.org/php" {
+		t.Fatalf("expected only Sury DEB for Debian, got %+v", debRepos)
+	}
+}
+
+func TestParseInReleaseHasPackages(t *testing.T) {
+	emptyPPA := `Origin: LP-PPA-ondrej-php
+Suite: resolute
+MD5Sum:
+ d41d8cd98f00b204e9800998ecf8427e                0 main/binary-amd64/Packages
+ fa9ac5a217b5547bc7dd4e6e894fe135               20 main/binary-amd64/Packages.gz
+ 8dc5aea5b03dff8595f096f9e368e888               32 main/binary-amd64/Packages.xz
+`
+	if parseInReleaseHasPackages(emptyPPA, "main", "amd64") {
+		t.Fatal("expected 0-byte Packages index to report false")
+	}
+
+	populatedSury := `Origin: deb.sury.org
+Suite: resolute
+MD5Sum:
+ a0686629ca70e712415fce2c12214bcb 1929514 main/binary-amd64/Packages
+ 9b9c8d1acd53dc1f0b4ecad8dddf56e1 442636 main/binary-amd64/Packages.gz
+`
+	if !parseInReleaseHasPackages(populatedSury, "main", "amd64") {
+		t.Fatal("expected non-empty Packages index to report true")
+	}
+	if parseInReleaseHasPackages(populatedSury, "main", "riscv64") {
+		t.Fatal("expected unlisted arch to report false")
+	}
+
+	onlyCompressed := `SHA256:
+ abcdef0123456789 230584 main/binary-amd64/Packages.xz
+`
+	if !parseInReleaseHasPackages(onlyCompressed, "main", "amd64") {
+		t.Fatal("expected compressed-only non-empty Packages.xz to report true")
+	}
+
+	onlyEmptyCompressed := `SHA256:
+ abcdef0123456789 32 main/binary-amd64/Packages.xz
+`
+	if parseInReleaseHasPackages(onlyEmptyCompressed, "main", "amd64") {
+		t.Fatal("expected 32-byte empty Packages.xz to report false")
+	}
+}
+
+func TestAptRepoHasPackagesHTTP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sury/dists/resolute/InRelease":
+			_, _ = w.Write([]byte("MD5Sum:\n a0686629ca70e712415fce2c12214bcb 1929514 main/binary-amd64/Packages\n"))
+		case "/ppa/dists/resolute/InRelease":
+			_, _ = w.Write([]byte("MD5Sum:\n d41d8cd98f00b204e9800998ecf8427e 0 main/binary-amd64/Packages\n"))
+		case "/legacy/dists/bookworm/Release":
+			_, _ = w.Write([]byte("MD5Sum:\n a0686629ca70e712415fce2c12214bcb 999999 main/binary-amd64/Packages\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	has, defEmpty := aptRepoHasPackages(t.Context(), srv.URL+"/sury", "resolute", "main", "amd64")
+	if !has || defEmpty {
+		t.Fatalf("sury resolute: got has=%v defEmpty=%v, want true/false", has, defEmpty)
+	}
+
+	has, defEmpty = aptRepoHasPackages(t.Context(), srv.URL+"/ppa", "resolute", "main", "amd64")
+	if has || !defEmpty {
+		t.Fatalf("ppa resolute: got has=%v defEmpty=%v, want false/true", has, defEmpty)
+	}
+
+	has, defEmpty = aptRepoHasPackages(t.Context(), srv.URL+"/legacy", "bookworm", "main", "amd64")
+	if !has || defEmpty {
+		t.Fatalf("legacy Release fallback: got has=%v defEmpty=%v, want true/false", has, defEmpty)
+	}
+
+	has, defEmpty = aptRepoHasPackages(t.Context(), srv.URL+"/missing", "questing", "main", "amd64")
+	if has || !defEmpty {
+		t.Fatalf("missing suite: got has=%v defEmpty=%v, want false/true", has, defEmpty)
+	}
+}
+
+func TestParseAptPolicyCandidate(t *testing.T) {
+	avail := `php8.4-fpm:
+  Installed: (none)
+  Candidate: 8.4.28-3+debsuryorg26.04.1+1
+  Version table:
+     8.4.28-3+debsuryorg26.04.1+1 500
+`
+	if got := parseAptPolicyCandidate(avail); got != "8.4.28-3+debsuryorg26.04.1+1" {
+		t.Fatalf("parseAptPolicyCandidate(avail) = %q", got)
+	}
+
+	none := `php8.4-fpm:
+  Installed: (none)
+  Candidate: (none)
+`
+	if got := parseAptPolicyCandidate(none); got != "" {
+		t.Fatalf("parseAptPolicyCandidate(none) = %q, want empty", got)
+	}
+
+	if got := parseAptPolicyCandidate("N: Unable to locate package php8.4-fpm\n"); got != "" {
+		t.Fatalf("parseAptPolicyCandidate(missing) = %q, want empty", got)
+	}
+}
+
+func TestParseAptAvailablePHPVersions(t *testing.T) {
+	searchOut := `php8.3-fpm - server-side scripting
+php8.5-fpm - server-side scripting
+php8.4-fpm - server-side scripting
+php8.4-fpm-dbgsym - debug symbols
+`
+	got := parseAptAvailablePHPVersions(searchOut)
+	want := []string{"8.5", "8.4", "8.3"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseAptAvailablePHPVersions() = %v, want %v", got, want)
 	}
 }

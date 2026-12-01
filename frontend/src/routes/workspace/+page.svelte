@@ -11,6 +11,7 @@
 	import { Spinner } from '#lib/components/ui/spinner/index.js';
 	import StatusBadge from '#lib/components/shared/StatusBadge.svelte';
 	import OrcaCommitAiModal from '#lib/components/modals/OrcaCommitAiModal.svelte';
+	import OrcaDomainModal from '#lib/components/modals/OrcaDomainModal.svelte';
 	import OrcaPairingModal from '#lib/components/modals/OrcaPairingModal.svelte';
 	import { api } from '#lib/api/client.js';
 	import { t } from '#lib/i18n/index.svelte.js';
@@ -19,6 +20,7 @@
 	import { toast } from 'svelte-sonner';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
+	import GlobeIcon from '@lucide/svelte/icons/globe';
 	import QrCodeIcon from '@lucide/svelte/icons/qr-code';
 	import PlayIcon from '@lucide/svelte/icons/play';
 	import SquareIcon from '@lucide/svelte/icons/square';
@@ -35,6 +37,7 @@
 	let refreshing = $state(false);
 	let orcaActionPending = $state<'start' | 'stop' | 'restart' | null>(null);
 	let pairModalOpen = $state(false);
+	let domainModalOpen = $state(false);
 	let commitAiModalOpen = $state(false);
 
 	async function loadWorkspace(forceRefresh = false) {
@@ -97,6 +100,8 @@
 				return t('workspace.pairModal.addressModeLocal');
 			case 'vpn':
 				return t('workspace.pairModal.addressModeVpn');
+			case 'domain':
+				return t('workspace.pairModal.addressModeDomain');
 			case 'custom':
 				return t('workspace.pairModal.addressModeCustom');
 			default:
@@ -200,6 +205,31 @@
 								{isHeadless ? t('workspace.orca.modeHeadlessLabel') : t('workspace.orca.modeDesktopLabel')}
 							</span>
 						</div>
+						{#if orca.domain}
+							<Separator />
+							<div class="flex items-center justify-between gap-2">
+								<span class="text-muted-foreground">{t('workspace.orca.publicDomain')}</span>
+								<div class="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+									{#if orca.domain_ssl_provider}
+										<Badge variant="outline" class="shrink-0 uppercase">
+											{orca.domain_ssl_provider}
+										</Badge>
+									{/if}
+									{#if orca.domain_ssl_mode === 'cloudflare' && !orca.domain_cf_active}
+										<Badge variant="outline" class="shrink-0 border-amber-500/40 text-amber-600 dark:text-amber-400">
+											{t('workspace.orca.cfTunnelInactiveTag')}
+										</Badge>
+									{/if}
+									<button
+										type="button"
+										class="truncate font-mono font-semibold text-primary hover:underline"
+										onclick={() => (domainModalOpen = true)}
+									>
+										{orca.domain_url || orca.domain}
+									</button>
+								</div>
+							</div>
+						{/if}
 						{#if orca.active}
 							<Separator />
 							<div class="flex items-center justify-between gap-2">
@@ -322,6 +352,15 @@
 							<Button variant="outline" size="sm" class="flex-1 sm:flex-initial" onclick={openPairModal}>
 								<QrCodeIcon data-icon="inline-start" />
 								{t('workspace.orca.infoPairingBtn')}
+							</Button>
+							<Button
+								variant="outline"
+								size="sm"
+								class="flex-1 sm:flex-initial"
+								onclick={() => (domainModalOpen = true)}
+							>
+								<GlobeIcon data-icon="inline-start" />
+								{t('workspace.orca.domainBtn')}
 							</Button>
 							<Button
 								variant="outline"
@@ -500,6 +539,17 @@
 	{/if}
 </div>
 
-<OrcaPairingModal bind:open={pairModalOpen} bind:workspace onCopy={copyText} />
+<OrcaPairingModal
+	bind:open={pairModalOpen}
+	bind:workspace
+	onCopy={copyText}
+	onOpenDomain={() => (domainModalOpen = true)}
+/>
+
+<OrcaDomainModal
+	bind:open={domainModalOpen}
+	onChanged={() => loadWorkspace(false)}
+	onOpenPairing={() => (pairModalOpen = true)}
+/>
 
 <OrcaCommitAiModal bind:open={commitAiModalOpen} onSaved={() => loadWorkspace(false)} />

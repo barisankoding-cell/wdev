@@ -212,6 +212,64 @@ export const modalsEn = {
 		preparingBtn: 'Preparing...',
 		bindApplyBtn: 'Bind Domain & Apply'
 	},
+	orcaDomain: {
+		title: 'Orca ADE Domain, Cloudflare Tunnel & HTTPS',
+		description:
+			'Connect Orca ADE (port :{port}) to an HTTPS domain/subdomain via Cloudflare Tunnel or reverse proxy so Web Client, Desktop, and Mobile work via domain.',
+		loadErrorFallback: 'Failed to load Orca ADE domain status',
+		domainRequired: 'Domain or subdomain name is required.',
+		sudoPrompt: 'Configuring reverse proxy, SSL, or tunnel for Orca ADE domain requires administrator (sudo) privileges.',
+		unbindSudoPrompt: 'Removing Orca ADE domain proxy or tunnel routes requires administrator (sudo) privileges.',
+		bindStartedTitle: 'Orca ADE domain setup started',
+		bindStartedDesc: 'Monitor SSL & Nginx setup in Live Terminal. Once finished, Orca ADE will be accessible via your domain.',
+		bindTaskLabel: 'Bind Orca ADE Domain: {domain}',
+		bindSaved: 'Orca ADE domain {domain} saved successfully.',
+		bindErrorFallback: 'Failed to bind Orca ADE domain',
+		unbindConfirmTitle: 'Remove Orca ADE Domain & DNS',
+		unbindConfirmDesc:
+			'Remove Orca ADE domain "{domain}" along with any Nginx proxy config on port {port}, Edge/Cloudflare tunnel route, and related DNS records?',
+		unbindConfirmBtn: 'Remove Domain & DNS',
+		unbindSuccess: 'Orca ADE domain and related DNS removed{dnsNote}.',
+		unbindDnsNote: ' ({count} DNS records deleted)',
+		unbindErrorFallback: 'Failed to remove Orca ADE domain',
+		loadingStatus: 'Loading Orca ADE domain status...',
+		boundDomainLabel: 'Bound Orca Domain: {domain}',
+		detectedDomainLabel: 'Detected Orca Port (:{port}) Domain: {domain}',
+		proxyPortBadge: 'Proxy Port {port}',
+		pairingUsingDomainBadge: 'Pairing: Domain',
+		pairingUsingOtherBadge: 'Pairing: {mode}',
+		useForPairingNowBtn: 'Use for Pairing',
+		pairingSwitchedToast: 'Orca pairing switched to domain mode.',
+		pairingSwitchFailed: 'Failed to switch Orca pairing mode',
+		domainUrlLabel: 'Domain URL',
+		wsUrlLabel: 'WebSocket Endpoint (Desktop / Custom)',
+		webClientPairingLabel: 'Web Client Pairing URL (Browser IDE)',
+		openWebClientBtn: 'Open Web Client',
+		openPairingQrBtn: 'Info & Pairing (QR)',
+		startOrcaBtn: 'Start Orca ADE',
+		startingOrcaToast: 'Orca ADE service started.',
+		startOrcaFailed: 'Failed to start Orca ADE service',
+		orcaInactiveWarn:
+			'Orca ADE service is currently inactive. Start Orca ADE to generate the Web Client pairing link and QR code.',
+		cfMissingRouteWarn:
+			'This domain is configured for Cloudflare Tunnel, but no active route for port :{port} was found in local exposures. Check Cloudflare Tunnel or remove & rebind.',
+		portInUseAlert:
+			'Orca ADE port :{port} is already mapped to {domain}. To replace or change this domain, click Remove Domain & DNS first.',
+		customDomainLabel: 'Orca ADE Domain / Subdomain',
+		customDomainPlaceholder: 'orca.yourdomain.com',
+		customDomainHelp: 'Use a dedicated subdomain (e.g. orca.domain.com) for Orca Web Client & WebSocket access.',
+		cfReadyDesc:
+			'Cloudflare Tunnel with API Token detected. Choose a Cloudflare zone below to auto-create the tunnel route to http://127.0.0.1:{port}, DNS CNAME record, and WSS pairing.',
+		cfNoApiDesc:
+			'Cloudflare Tunnel profile ({profiles}) detected without an API Token. Add an API Token in Cloudflare Tunnel to auto-configure the route here, or choose External Proxy.',
+		cfNoProfileDesc:
+			'No Cloudflare Tunnel profile registered yet. Add a tunnel profile in Cloudflare Tunnel to expose Orca ADE automatically without opening firewall ports.',
+		cfDetectedRouteTitle: 'Detected Cloudflare Tunnel Route for Orca Port :{port}: {domain}',
+		cfDetectedRouteDesc:
+			'Profile "{profile}" already routes https://{domain} to {service}. Bind this URL as the Orca ADE domain or remove the route first.',
+		useForPairingCheck: 'Automatically use this domain (wss://{domain}) for Orca Web Client, Desktop, and Mobile pairing',
+		removeDomainDnsBtn: 'Remove Domain & DNS'
+	},
 	terminalDialog: {
 		title: 'Live Terminal Console',
 		statusRunning: 'Running...',

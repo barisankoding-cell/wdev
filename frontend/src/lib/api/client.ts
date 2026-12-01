@@ -4,6 +4,8 @@ import type {
 	AuthMeResponse,
 	AVDInfo,
 	AVDStatusReport,
+	BindOrcaDomainPayload,
+	BindOrcaDomainResponse,
 	BindPanelDomainPayload,
 	BindPanelDomainResponse,
 	BlockIPPayload,
@@ -45,6 +47,7 @@ import type {
 	OrcaCommitAIModelsResult,
 	OrcaCommitAISavePayload,
 	OrcaCommitAISyncStatus,
+	OrcaDomainStatus,
 	OrcaPairingSavePayload,
 	OrcaPairingState,
 	PanelDomainStatus,
@@ -427,6 +430,22 @@ export const api = {
 	// Workspace
 	getWorkspaceStatus: (refresh = false) =>
 		apiFetch<WorkspaceStatus>(refresh ? '/api/workspace/status?refresh=1' : '/api/workspace/status'),
+	getOrcaDomain: () => apiFetch<OrcaDomainStatus>('/api/workspace/orca-domain'),
+	bindOrcaDomain: (payload: BindOrcaDomainPayload) =>
+		apiFetch<BindOrcaDomainResponse>('/api/workspace/orca-domain', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		}),
+	unbindOrcaDomain: (remove_vhost = true, sudo_pass?: string) =>
+		apiFetch<{
+			status: string;
+			message?: string;
+			deleted_domain?: string;
+			dns_records_deleted?: number;
+		}>('/api/workspace/orca-domain', {
+			method: 'DELETE',
+			body: JSON.stringify({ remove_vhost, ...(sudo_pass ? { sudo_pass } : {}) })
+		}),
 	saveOrcaPairing: (payload: OrcaPairingSavePayload) =>
 		apiFetch<OrcaPairingState>('/api/workspace/orca-pairing', {
 			method: 'POST',

@@ -1236,11 +1236,22 @@ func (inst *Installer) InstallPHP(ctx context.Context, cb LogCallback, ver strin
 		ver = "8.4"
 	}
 	cb(fmt.Sprintf("--- [11] Memasang PHP & PHP-FPM %s ---", ver))
-	remiActive := inst.ensurePHPRepo(ctx, cb, ver)
+	repoReady := inst.ensurePHPRepo(ctx, cb, ver)
 
 	if inst.isDebian {
+		fpmPkg := fmt.Sprintf("php%s-fpm", ver)
+		if !repoReady && aptPackageCandidate(ctx, fpmPkg) == "" {
+			_ = inst.runCmd(ctx, cb, "apt-get", "update", "-y")
+		}
+		if aptPackageCandidate(ctx, fpmPkg) == "" {
+			avail := availableAptPHPVersions(ctx)
+			if len(avail) > 0 {
+				return fmt.Errorf("paket %s tidak tersedia di repositori APT untuk sistem ini (versi PHP tersedia: %s)", fpmPkg, strings.Join(avail, ", "))
+			}
+			return fmt.Errorf("paket %s tidak tersedia di repositori APT untuk sistem ini", fpmPkg)
+		}
 		exts := []string{
-			fmt.Sprintf("php%s-fpm", ver),
+			fpmPkg,
 			fmt.Sprintf("php%s-cli", ver),
 			fmt.Sprintf("php%s-common", ver),
 			fmt.Sprintf("php%s-curl", ver),
@@ -1254,15 +1265,14 @@ func (inst *Installer) InstallPHP(ctx context.Context, cb LogCallback, ver strin
 			fmt.Sprintf("php%s-gd", ver),
 			fmt.Sprintf("php%s-bcmath", ver),
 		}
-		args := append([]string{"install", "-y"}, exts...)
-		if err := inst.runCmd(ctx, cb, "apt-get", args...); err != nil {
+		if err := inst.runCmd(ctx, cb, "apt-get", aptSafeConffileArgs("install", exts...)...); err != nil {
 			return err
 		}
-		fpmSvc := fmt.Sprintf("php%s-fpm", ver)
-		if err := inst.runCmd(ctx, cb, "systemctl", "enable", "--now", fpmSvc); err != nil {
-			return fmt.Errorf("gagal mengaktifkan service %s: %w", fpmSvc, err)
+		if err := inst.runCmd(ctx, cb, "systemctl", "enable", "--now", fpmPkg); err != nil {
+			return fmt.Errorf("gagal mengaktifkan service %s: %w", fpmPkg, err)
 		}
 	} else {
+		remiActive := repoReady
 		exts := []string{
 			"php-fpm", "php-cli", "php-common", "php-curl", "php-mbstring",
 			"php-xml", "php-zip", "php-pgsql", "php-mysqlnd", "php-intl", "php-gd", "php-bcmath",
@@ -2204,7 +2214,11 @@ func (inst *Installer) CheckUpdates(ctx context.Context, cb LogCallback) error {
 	if out, err := exec.CommandContext(ctx, "php", "-r", "echo PHP_VERSION;").Output(); err == nil {
 		phpInst = strings.TrimSpace(string(out))
 	}
-	phpLatest := getCandidate("php8.4", "php")
+	phpPkg := "php8.4"
+	if parts := strings.Split(phpInst, "."); len(parts) >= 2 && phpInst != "-" {
+		phpPkg = "php" + parts[0] + "." + parts[1]
+	}
+	phpLatest := getCandidate(phpPkg, "php8.4", "php")
 	results = append(results, VersionCheck{
 		Name:      "PHP & PHP-FPM",
 		Installed: phpInst,

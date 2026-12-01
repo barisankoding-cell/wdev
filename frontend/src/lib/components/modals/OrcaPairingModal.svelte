@@ -24,6 +24,7 @@
 	import AlertCircleIcon from '@lucide/svelte/icons/alert-circle';
 	import CopyIcon from '@lucide/svelte/icons/copy';
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
+	import GlobeIcon from '@lucide/svelte/icons/globe';
 	import MonitorIcon from '@lucide/svelte/icons/monitor';
 	import QrCodeIcon from '@lucide/svelte/icons/qr-code';
 	import RotateCwIcon from '@lucide/svelte/icons/rotate-cw';
@@ -36,11 +37,13 @@
 	let {
 		open = $bindable(false),
 		workspace = $bindable(null),
-		onCopy
+		onCopy,
+		onOpenDomain
 	}: {
 		open: boolean;
 		workspace: WorkspaceStatus | null;
 		onCopy: (value: string, label: string) => void;
+		onOpenDomain?: () => void;
 	} = $props();
 
 	let activeTab = $state<'mobile' | 'desktop'>('mobile');
@@ -166,18 +169,34 @@
 				<!-- Konfigurasi Alamat Pairing (berlaku untuk Mobile maupun Web & Desktop) -->
 				<Field.FieldGroup class="gap-3">
 					<Field.Field>
-						<div class="flex items-center justify-between gap-2">
+						<div class="flex flex-wrap items-center justify-between gap-2">
 							<Field.FieldLabel>{t('workspace.pairModal.addressModeLabel')}</Field.FieldLabel>
-							{#if pairSaving}
-								<Spinner class="size-3.5 text-muted-foreground" />
-							{/if}
+							<div class="flex items-center gap-2">
+								{#if pairSaving}
+									<Spinner class="size-3.5 text-muted-foreground" />
+								{/if}
+								{#if onOpenDomain}
+									<Button
+										type="button"
+										variant="ghost"
+										size="xs"
+										onclick={() => {
+											open = false;
+											onOpenDomain?.();
+										}}
+									>
+										<GlobeIcon data-icon="inline-start" />
+										{t('workspace.pairModal.configureDomainBtn')}
+									</Button>
+								{/if}
+							</div>
 						</div>
 						<ToggleGroup.Root
 							type="single"
 							value={pairAddressMode}
 							variant="outline"
 							spacing={2}
-							class="grid w-full grid-cols-2 sm:grid-cols-4"
+							class="grid w-full grid-cols-2 sm:grid-cols-5"
 							disabled={pairSaving || pairRotating}
 							onValueChange={(val) => {
 								if (!val) return;
@@ -202,6 +221,13 @@
 							>
 								{t('workspace.pairModal.addressModeVpn')}
 							</ToggleGroup.Item>
+							<ToggleGroup.Item
+								value="domain"
+								disabled={!orca.domain && pairAddressMode !== 'domain'}
+								class="w-full"
+							>
+								{t('workspace.pairModal.addressModeDomain')}
+							</ToggleGroup.Item>
 							<ToggleGroup.Item value="custom" class="w-full">
 								{t('workspace.pairModal.addressModeCustom')}
 							</ToggleGroup.Item>
@@ -215,13 +241,21 @@
 								{:else}
 									{t('workspace.pairModal.addressHintVpnUnavailable')}
 								{/if}
+							{:else if pairAddressMode === 'domain'}
+								{#if orca.domain}
+									{t('workspace.pairModal.addressHintDomain', {
+										wsUrl: orca.domain_ws_url || `wss://${orca.domain}`
+									})}
+								{:else}
+									{t('workspace.pairModal.addressHintDomainUnavailable')}
+								{/if}
 							{:else if pairAddressMode === 'custom'}
 								{t('workspace.pairModal.addressHintCustom')}
 							{:else}
 								{t('workspace.pairModal.addressHintAuto')}
 							{/if}
 						</Field.FieldDescription>
-						{#if orca.local_ip || orca.vpn_ip}
+						{#if orca.local_ip || orca.vpn_ip || orca.domain}
 							<div class="flex flex-wrap items-center gap-1.5 pt-0.5">
 								{#if orca.local_ip}
 									<Badge variant="outline" class="font-mono text-[11px] font-normal">
@@ -231,6 +265,11 @@
 								{#if orca.vpn_ip}
 									<Badge variant="outline" class="font-mono text-[11px] font-normal">
 										{t('workspace.pairModal.addressModeVpn')}: {orca.vpn_ip}
+									</Badge>
+								{/if}
+								{#if orca.domain}
+									<Badge variant="outline" class="font-mono text-[11px] font-normal">
+										{t('workspace.pairModal.addressModeDomain')}: {orca.domain}
 									</Badge>
 								{/if}
 							</div>

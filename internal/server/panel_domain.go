@@ -106,17 +106,14 @@ func (s *Server) panelPortNumber() int {
 	return 3200
 }
 
-// detectExistingPanelDomain memeriksa apakah sudah ada domain panel yang terikat
-// atau virtual host reverse proxy aktif yang mengarah ke port panel wdev.
-func (s *Server) detectExistingPanelDomain() (activeDomain string, isBound bool, detectedProxyDomain string, detectedSite *store.SiteRecord) {
-	boundDomain, _, _ := s.authMgr.PanelDomainConfig()
-	panelPort := s.panelPortNumber()
-
-	if s.siteMgr != nil {
+// detectExistingProxyDomainForPort memeriksa apakah domain target sudah terikat
+// atau terdapat virtual host reverse proxy aktif yang mengarah ke port target.
+func (s *Server) detectExistingProxyDomainForPort(boundDomain string, targetPort int) (activeDomain string, isBound bool, detectedProxyDomain string, detectedSite *store.SiteRecord) {
+	if s.siteMgr != nil && targetPort > 0 {
 		if sites, err := s.siteMgr.ListSites(); err == nil {
 			for i := range sites {
 				st := sites[i]
-				if strings.EqualFold(st.Framework, "proxy") && st.ProxyPort == panelPort {
+				if strings.EqualFold(st.Framework, "proxy") && st.ProxyPort == targetPort {
 					if boundDomain != "" && strings.EqualFold(st.Domain, boundDomain) {
 						copyRec := st
 						detectedProxyDomain = st.Domain
@@ -139,10 +136,17 @@ func (s *Server) detectExistingPanelDomain() (activeDomain string, isBound bool,
 	return detectedProxyDomain, false, detectedProxyDomain, detectedSite
 }
 
-func (s *Server) cleanupPanelDomainResources(targetDomain string, deleteSite bool) int {
+// detectExistingPanelDomain memeriksa apakah sudah ada domain panel yang terikat
+// atau virtual host reverse proxy aktif yang mengarah ke port panel wdev.
+func (s *Server) detectExistingPanelDomain() (activeDomain string, isBound bool, detectedProxyDomain string, detectedSite *store.SiteRecord) {
+	boundDomain, _, _ := s.authMgr.PanelDomainConfig()
+	return s.detectExistingProxyDomainForPort(boundDomain, s.panelPortNumber())
+}
+
+func (s *Server) cleanupDomainResources(targetDomain string, deleteSite, deferCFRestart bool) (int, []string, bool, error) {
 	targetDomain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(targetDomain), "."))
 	if targetDomain == "" {
-		return 0
+		return 0, nil, false, nil
 	}
 
 	var existing store.SiteRecord
@@ -166,13 +170,29 @@ func (s *Server) cleanupPanelDomainResources(targetDomain string, deleteSite boo
 		}
 	}
 
+	var pendingProfiles []string
+	var pendingLegacy bool
+	var firstErr error
 	if s.cfMgr != nil {
 		status := s.cfMgr.GetStatus()
 		for _, exp := range status.Exposures {
 			if strings.EqualFold(exp.LocalDomain, targetDomain) || strings.EqualFold(exp.PublicHost, targetDomain) {
 				if exp.LocalDomain != "" {
-					if res, err := s.cfMgr.UnexposeWithResult(exp.LocalDomain, exp.Profile); err == nil && res != nil && res.DNSDeleted {
-						deletedDNS++
+					res, err := s.cfMgr.UnexposeWithOptions(exp.LocalDomain, exp.Profile, deferCFRestart)
+					if err != nil {
+						if firstErr == nil {
+							firstErr = err
+						}
+						continue
+					}
+					if res != nil {
+						if res.DNSDeleted {
+							deletedDNS++
+						}
+						pendingProfiles = append(pendingProfiles, res.PendingRestartProfiles...)
+						if res.PendingRestartLegacy {
+							pendingLegacy = true
+						}
 					}
 				}
 			}
@@ -180,8 +200,15 @@ func (s *Server) cleanupPanelDomainResources(targetDomain string, deleteSite boo
 	}
 
 	if deleteSite && s.siteMgr != nil {
-		_ = s.siteMgr.DeleteSite(targetDomain)
+		if err := s.siteMgr.DeleteSite(targetDomain); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
+	return deletedDNS, pendingProfiles, pendingLegacy, firstErr
+}
+
+func (s *Server) cleanupPanelDomainResources(targetDomain string, deleteSite bool) int {
+	deletedDNS, _, _, _ := s.cleanupDomainResources(targetDomain, deleteSite, false)
 	return deletedDNS
 }
 
@@ -222,8 +249,8 @@ func isCFProfileReadyForPanel(p cloudflare.ProfileInfo) bool {
 	return p.HasCredentials || p.HasCert
 }
 
-func isLoopbackPanelPortURL(rawURL string, panelPort int) bool {
-	if panelPort <= 0 {
+func isLoopbackPortURL(rawURL string, targetPort int) bool {
+	if targetPort <= 0 {
 		return false
 	}
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
@@ -241,10 +268,10 @@ func isLoopbackPanelPortURL(rawURL string, panelPort int) bool {
 			return false
 		}
 	}
-	return parsed.Port() == strconv.Itoa(panelPort)
+	return parsed.Port() == strconv.Itoa(targetPort)
 }
 
-func (s *Server) detectPanelCFSummary(boundDomain, detectedProxyDomain string, panelPort int, entrancePath string) panelCFSummary {
+func (s *Server) detectPortCFSummary(boundDomain, detectedProxyDomain string, targetPort int, suffixPath string) panelCFSummary {
 	summary := panelCFSummary{
 		Profiles: []panelCFProfileSummary{},
 	}
@@ -296,7 +323,7 @@ func (s *Server) detectPanelCFSummary(boundDomain, detectedProxyDomain string, p
 	if matched == nil {
 		for i := range st.Exposures {
 			exp := &st.Exposures[i]
-			if isLoopbackPanelPortURL(exp.ServiceURL, panelPort) {
+			if isLoopbackPortURL(exp.ServiceURL, targetPort) {
 				matched = exp
 				break
 			}
@@ -313,12 +340,55 @@ func (s *Server) detectPanelCFSummary(boundDomain, detectedProxyDomain string, p
 			LocalDomain: matched.LocalDomain,
 			PublicHost:  matched.PublicHost,
 			ServiceURL:  matched.ServiceURL,
-			URL:         fmt.Sprintf("https://%s%s", matched.PublicHost, entrancePath),
+			URL:         fmt.Sprintf("https://%s%s", matched.PublicHost, suffixPath),
 			Active:      active,
 		}
 	}
 
 	return summary
+}
+
+func resolveCFProfileForBind(cfStatus cloudflare.TunnelStatus, reqProfile string) (*cloudflare.ProfileInfo, error) {
+	reqProf := strings.ToLower(strings.TrimSpace(reqProfile))
+	var matchedProf *cloudflare.ProfileInfo
+	if reqProf != "" {
+		for i := range cfStatus.ProfileDetails {
+			if strings.EqualFold(cfStatus.ProfileDetails[i].Name, reqProf) {
+				p := cfStatus.ProfileDetails[i]
+				matchedProf = &p
+				break
+			}
+		}
+		if matchedProf == nil {
+			return nil, fmt.Errorf("Profil Cloudflare %q tidak ditemukan.", reqProf)
+		}
+	} else {
+		var readyProfs []cloudflare.ProfileInfo
+		for _, p := range cfStatus.ProfileDetails {
+			if isCFProfileReadyForPanel(p) {
+				readyProfs = append(readyProfs, p)
+			}
+		}
+		if len(readyProfs) == 1 {
+			p := readyProfs[0]
+			matchedProf = &p
+		} else if len(readyProfs) > 1 {
+			return nil, fmt.Errorf("Terdapat beberapa profil Cloudflare API; pilih profil Cloudflare Tunnel yang ingin digunakan.")
+		} else if len(cfStatus.ProfileDetails) == 1 {
+			p := cfStatus.ProfileDetails[0]
+			matchedProf = &p
+		} else {
+			return nil, fmt.Errorf("Belum ada profil Cloudflare Tunnel yang terdaftar. Daftarkan profil & API Token terlebih dahulu di menu Cloudflare Tunnel.")
+		}
+	}
+
+	if matchedProf.AuthMode == "token" && !matchedProf.HasAPIToken {
+		return nil, fmt.Errorf("Profil Cloudflare %q menggunakan mode Token dan belum memiliki API Token. Pasang API Token (Zone:Read, DNS:Edit, Tunnel:Edit) atau gunakan mode Proxy Eksternal.", matchedProf.Name)
+	}
+	if matchedProf.AuthMode == "token" && (strings.TrimSpace(matchedProf.AccountTag) == "" || strings.TrimSpace(matchedProf.TunnelID) == "") {
+		return nil, fmt.Errorf("Profil token Cloudflare %q tidak memiliki metadata Account ID / Tunnel ID untuk pembaruan via API.", matchedProf.Name)
+	}
+	return matchedProf, nil
 }
 
 func (s *Server) availableRootDomainsForPanel() []string {
@@ -376,7 +446,7 @@ func (s *Server) handlePanelDomain(w http.ResponseWriter, r *http.Request) {
 			edgeConfigured = edgeCfg.Configured && edgeCfg.VPSNetbirdIP != ""
 		}
 
-		cfSummary := s.detectPanelCFSummary(domain, detectedProxyDomain, port, entrancePath)
+		cfSummary := s.detectPortCFSummary(domain, detectedProxyDomain, port, entrancePath)
 
 		var sslProvider string
 		var sslExpiresAt *time.Time
@@ -510,6 +580,10 @@ func (s *Server) handlePanelDomain(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, fmt.Sprintf("Domain panel %q sudah terdeteksi aktif mengarah ke port %d. Hapus domain tersebut beserta seluruh DNS terkait terlebih dahulu sebelum mengganti atau mengaktifkan kembali.", activeDom, panelPort))
 			return
 		}
+		if orcaDom, _, _, _ := s.loadOrcaDomainConfig(); orcaDom != "" && strings.EqualFold(orcaDom, domain) {
+			writeError(w, http.StatusConflict, fmt.Sprintf("Domain %q sudah digunakan sebagai Domain Orca ADE. Gunakan subdomain khusus misalnya panel.%s", domain, domain))
+			return
+		}
 
 		if sslMode != "external" && s.siteMgr != nil {
 			if existing, ok := s.siteMgr.GetSite(domain); ok {
@@ -535,49 +609,10 @@ func (s *Server) handlePanelDomain(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			cfStatus := s.cfMgr.GetStatus()
-			cfSummary := s.detectPanelCFSummary("", "", panelPort, "")
-			reqProf := strings.ToLower(strings.TrimSpace(payload.CFProfile))
-			var matchedProf *cloudflare.ProfileInfo
-			if reqProf != "" {
-				for i := range cfStatus.ProfileDetails {
-					if strings.EqualFold(cfStatus.ProfileDetails[i].Name, reqProf) {
-						p := cfStatus.ProfileDetails[i]
-						matchedProf = &p
-						break
-					}
-				}
-				if matchedProf == nil {
-					writeError(w, http.StatusBadRequest, fmt.Sprintf("Profil Cloudflare %q tidak ditemukan.", reqProf))
-					return
-				}
-			} else {
-				var readyProfs []cloudflare.ProfileInfo
-				for _, p := range cfStatus.ProfileDetails {
-					if isCFProfileReadyForPanel(p) {
-						readyProfs = append(readyProfs, p)
-					}
-				}
-				if len(readyProfs) == 1 {
-					p := readyProfs[0]
-					matchedProf = &p
-				} else if len(readyProfs) > 1 {
-					writeError(w, http.StatusBadRequest, "Terdapat beberapa profil Cloudflare API; pilih profil Cloudflare Tunnel yang ingin digunakan.")
-					return
-				} else if len(cfStatus.ProfileDetails) == 1 {
-					p := cfStatus.ProfileDetails[0]
-					matchedProf = &p
-				} else {
-					writeError(w, http.StatusBadRequest, "Belum ada profil Cloudflare Tunnel yang terdaftar. Daftarkan profil & API Token terlebih dahulu di menu Cloudflare Tunnel.")
-					return
-				}
-			}
-
-			if matchedProf.AuthMode == "token" && !matchedProf.HasAPIToken {
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("Profil Cloudflare %q menggunakan mode Token dan belum memiliki API Token. Pasang API Token (Zone:Read, DNS:Edit, Tunnel:Edit) atau gunakan mode Proxy Eksternal.", matchedProf.Name))
-				return
-			}
-			if matchedProf.AuthMode == "token" && (strings.TrimSpace(matchedProf.AccountTag) == "" || strings.TrimSpace(matchedProf.TunnelID) == "") {
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("Profil token Cloudflare %q tidak memiliki metadata Account ID / Tunnel ID untuk pembaruan via API.", matchedProf.Name))
+			cfSummary := s.detectPortCFSummary("", "", panelPort, "")
+			matchedProf, profErr := resolveCFProfileForBind(cfStatus, payload.CFProfile)
+			if profErr != nil {
+				writeError(w, http.StatusBadRequest, profErr.Error())
 				return
 			}
 
@@ -606,7 +641,7 @@ func (s *Server) handlePanelDomain(w http.ResponseWriter, r *http.Request) {
 			allowOverwrite := false
 			if chk, chkErr := s.cfMgr.CheckPublicHost(matchedProf.Name, domain, domain); chkErr == nil && !chk.Available {
 				samePanelExp := chk.ExistingExposure != nil &&
-					isLoopbackPanelPortURL(chk.ExistingExposure.ServiceURL, panelPort) &&
+					isLoopbackPortURL(chk.ExistingExposure.ServiceURL, panelPort) &&
 					strings.EqualFold(chk.ExistingExposure.Profile, matchedProf.Name)
 				if !samePanelExp {
 					writeError(w, http.StatusConflict, chk.Message)
@@ -741,7 +776,7 @@ func (s *Server) handlePanelDomain(w http.ResponseWriter, r *http.Request) {
 		}
 		boundDomain, _, _ := s.authMgr.PanelDomainConfig()
 		_, _, detectedProxyDomain, _ := s.detectExistingPanelDomain()
-		cfSummary := s.detectPanelCFSummary(boundDomain, detectedProxyDomain, s.panelPortNumber(), "")
+		cfSummary := s.detectPortCFSummary(boundDomain, detectedProxyDomain, s.panelPortNumber(), "")
 
 		if err := s.authMgr.UnbindPanelDomain(); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())

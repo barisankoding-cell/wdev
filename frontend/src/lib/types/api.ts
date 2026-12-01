@@ -458,7 +458,7 @@ export interface OrcaCommitAISyncStatus {
 	settings_updated_at_ms: number;
 }
 
-export type OrcaPairingAddressMode = 'auto' | 'local' | 'vpn' | 'custom';
+export type OrcaPairingAddressMode = 'auto' | 'local' | 'vpn' | 'domain' | 'custom';
 export type OrcaPairingRotateScope = 'all' | 'mobile' | 'runtime';
 
 export interface OrcaPairingSavePayload {
@@ -510,8 +510,82 @@ export interface OrcaInfo {
 	mobile_error?: string;
 	local_ip?: string;
 	vpn_ip?: string;
+	domain?: string;
+	domain_url?: string;
+	domain_ws_url?: string;
+	domain_ssl?: boolean;
+	domain_ssl_mode?: string;
+	domain_ssl_provider?: string;
+	domain_cf_profile?: string;
+	domain_cf_active?: boolean;
 	commit_ai?: OrcaCommitAISummary;
 	sync_status?: OrcaCommitAISyncStatus;
+}
+
+export interface OrcaDomainStatus {
+	domain: string;
+	bound?: boolean;
+	domain_url?: string;
+	ws_url?: string;
+	detected_proxy_domain?: string;
+	detected_proxy_url?: string;
+	detected_proxy_ssl_provider?: string;
+	detected_proxy_exposed_to?: string;
+	ssl_enabled: boolean;
+	ssl_mode?: string;
+	ssl_provider?: string;
+	ssl_expires_at?: string;
+	ssl_days_left?: number;
+	cf_profile?: string;
+	orca_installed: boolean;
+	orca_active: boolean;
+	orca_mode: string;
+	orca_port: number;
+	pairing_address_mode: OrcaPairingAddressMode;
+	pairing_url?: string;
+	web_client_url?: string;
+	endpoint?: string;
+	mobile_pairing_url?: string;
+	pairing_error?: string;
+	public_ip?: string;
+	server_mode: string;
+	edge_configured?: boolean;
+	available_domains: string[];
+	cf_installed?: boolean;
+	cf_active?: boolean;
+	cf_has_api?: boolean;
+	cf_profiles?: PanelCFProfileSummary[];
+	detected_cf_exposure?: PanelCFExposureInfo | null;
+}
+
+export interface BindOrcaDomainPayload {
+	domain: string;
+	ssl_mode: 'letsencrypt' | 'edge' | 'cloudflare' | 'local' | 'external' | 'none';
+	cf_profile?: string;
+	email?: string;
+	sync_dns?: boolean;
+	use_for_pairing?: boolean;
+	sudo_pass?: string;
+}
+
+export interface BindOrcaDomainResponse {
+	status: 'started' | 'bound' | 'sudo_required' | string;
+	task_id?: number;
+	domain?: string;
+	domain_url?: string;
+	target_url?: string;
+	ws_url?: string;
+	ssl_enabled?: boolean;
+	ssl_provider?: string;
+	cf_profile?: string;
+	orca_port?: number;
+	dns_warning?: string;
+	pairing_url?: string;
+	web_client_url?: string;
+	endpoint?: string;
+	mobile_pairing_url?: string;
+	pairing_error?: string;
+	message?: string;
 }
 
 export interface ShellInfo {

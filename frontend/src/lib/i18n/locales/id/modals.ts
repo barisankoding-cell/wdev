@@ -215,6 +215,64 @@ export const modalsId: WidenStrings<typeof modalsEn> = {
 		preparingBtn: 'Menyiapkan...',
 		bindApplyBtn: 'Ikat Domain & Terapkan'
 	},
+	orcaDomain: {
+		title: 'Domain Orca ADE, Cloudflare Tunnel & HTTPS',
+		description:
+			'Hubungkan Orca ADE (port :{port}) ke domain/subdomain HTTPS lewat Cloudflare Tunnel atau reverse proxy agar Web Client, Desktop, dan Mobile bisa memakai domain.',
+		loadErrorFallback: 'Gagal memuat status domain Orca ADE',
+		domainRequired: 'Nama domain atau subdomain wajib diisi.',
+		sudoPrompt: 'Mengonfigurasi proxy, SSL, atau tunnel domain Orca ADE memerlukan hak akses administrator (sudo).',
+		unbindSudoPrompt: 'Menghapus konfigurasi proxy atau tunnel domain Orca ADE memerlukan hak akses administrator (sudo).',
+		bindStartedTitle: 'Konfigurasi domain Orca ADE dimulai',
+		bindStartedDesc: 'Pantau proses SSL & Nginx di Live Terminal. Setelah selesai, Orca ADE dapat diakses lewat domain baru.',
+		bindTaskLabel: 'Bind Domain Orca ADE: {domain}',
+		bindSaved: 'Domain Orca ADE {domain} berhasil disimpan.',
+		bindErrorFallback: 'Gagal mengikat domain Orca ADE',
+		unbindConfirmTitle: 'Hapus Domain Orca ADE & DNS',
+		unbindConfirmDesc:
+			'Hapus domain Orca ADE "{domain}" beserta konfigurasi proxy Nginx port {port}, rute tunnel Edge/Cloudflare (jika ada), dan seluruh record DNS terkait?',
+		unbindConfirmBtn: 'Hapus Domain & DNS',
+		unbindSuccess: 'Domain Orca ADE dan DNS terkait berhasil dihapus{dnsNote}.',
+		unbindDnsNote: ' ({count} record DNS dihapus)',
+		unbindErrorFallback: 'Gagal menghapus domain Orca ADE',
+		loadingStatus: 'Memuat status domain Orca ADE...',
+		boundDomainLabel: 'Domain Orca Terikat: {domain}',
+		detectedDomainLabel: 'Domain Port Orca (:{port}) Terdeteksi: {domain}',
+		proxyPortBadge: 'Proxy Port {port}',
+		pairingUsingDomainBadge: 'Pairing: Domain',
+		pairingUsingOtherBadge: 'Pairing: {mode}',
+		useForPairingNowBtn: 'Pakai untuk Pairing',
+		pairingSwitchedToast: 'Alamat pairing Orca dialihkan ke domain.',
+		pairingSwitchFailed: 'Gagal mengalihkan alamat pairing Orca',
+		domainUrlLabel: 'URL Domain',
+		wsUrlLabel: 'Endpoint WebSocket (Desktop / Kustom)',
+		webClientPairingLabel: 'URL Web Client Pairing (Browser IDE)',
+		openWebClientBtn: 'Buka Web Client',
+		openPairingQrBtn: 'Info & Pairing (QR)',
+		startOrcaBtn: 'Jalankan Orca ADE',
+		startingOrcaToast: 'Layanan Orca ADE berhasil dijalankan.',
+		startOrcaFailed: 'Gagal menjalankan layanan Orca ADE',
+		orcaInactiveWarn:
+			'Layanan Orca ADE saat ini belum aktif. Jalankan Orca ADE untuk membuat link pairing Web Client dan QR code.',
+		cfMissingRouteWarn:
+			'Domain ini dikonfigurasi untuk Cloudflare Tunnel, tetapi rute aktif ke port :{port} tidak ditemukan di eksposur lokal. Periksa Cloudflare Tunnel atau hapus lalu ikat ulang.',
+		portInUseAlert:
+			'Port Orca ADE :{port} sudah terpakai oleh domain {domain}. Untuk mengganti domain, klik Hapus Domain & DNS terlebih dahulu.',
+		customDomainLabel: 'Domain / Subdomain Orca ADE',
+		customDomainPlaceholder: 'orca.domainanda.id',
+		customDomainHelp: 'Gunakan subdomain khusus (mis. orca.domain.id) untuk akses Web Client & WebSocket Orca.',
+		cfReadyDesc:
+			'Cloudflare Tunnel dengan API Token terdeteksi. Pilih zona domain Cloudflare di bawah untuk langsung membuat rute tunnel ke http://127.0.0.1:{port}, record DNS CNAME, dan pairing WSS otomatis.',
+		cfNoApiDesc:
+			'Profil Cloudflare Tunnel ({profiles}) terdeteksi tanpa API Token. Pasang API Token di menu Cloudflare Tunnel agar rute dapat dibuat otomatis dari sini, atau pilih Proxy Eksternal.',
+		cfNoProfileDesc:
+			'Belum ada profil Cloudflare Tunnel terdaftar. Tambahkan profil tunnel di menu Cloudflare Tunnel untuk mengekspos Orca ADE tanpa membuka port firewall.',
+		cfDetectedRouteTitle: 'Rute Cloudflare Tunnel Port Orca :{port} Terdeteksi: {domain}',
+		cfDetectedRouteDesc:
+			'Profil "{profile}" sudah merutekan https://{domain} menuju {service}. Anda dapat langsung mengikat URL ini sebagai domain Orca ADE atau menghapus rutenya.',
+		useForPairingCheck: 'Otomatis gunakan domain ini (wss://{domain}) untuk pairing Web Client, Desktop, dan Mobile',
+		removeDomainDnsBtn: 'Hapus Domain & DNS'
+	},
 	terminalDialog: {
 		title: 'Live Terminal Console',
 		statusRunning: 'Berjalan...',

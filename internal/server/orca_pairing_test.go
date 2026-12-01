@@ -273,7 +273,31 @@ func TestHandleWorkspaceOrcaPairingAndStatus(t *testing.T) {
 		t.Fatalf("expected 400 Indonesian VPN error, got %d: %s", recNoVPN.Code, recNoVPN.Body.String())
 	}
 
-	// 6. Inactive Orca still persists preference
+	// 6. Domain mode fails cleanly when no Orca domain is configured, and resolves wss:// once bound
+	reqNoDom := httptest.NewRequest(http.MethodPost, "/api/workspace/orca-pairing?lang=en", strings.NewReader(`{"mode":"domain"}`))
+	recNoDom := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recNoDom, reqNoDom)
+	if recNoDom.Code != http.StatusBadRequest || !strings.Contains(recNoDom.Body.String(), "No Orca ADE domain") {
+		t.Fatalf("expected 400 when no Orca domain bound, got %d: %s", recNoDom.Code, recNoDom.Body.String())
+	}
+
+	if err := srv.saveOrcaDomainConfig("orca.domain.test", true, "cloudflare", "main"); err != nil {
+		t.Fatalf("saveOrcaDomainConfig: %v", err)
+	}
+	reqDom := httptest.NewRequest(http.MethodPost, "/api/workspace/orca-pairing", strings.NewReader(`{"mode":"domain"}`))
+	recDom := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recDom, reqDom)
+	if recDom.Code != http.StatusOK {
+		t.Fatalf("POST domain = %d: %s", recDom.Code, recDom.Body.String())
+	}
+	if err := json.Unmarshal(recDom.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal POST domain: %v", err)
+	}
+	if st.Mode != "domain" || st.Endpoint != "wss://orca.domain.test" || st.WebClientURL != "https://orca.domain.test/web-index.html#pairing=test" {
+		t.Fatalf("unexpected domain pairing state: %+v", st)
+	}
+
+	// 7. Inactive Orca still persists preference
 	orcaActive = false
 	reqInactive := httptest.NewRequest(http.MethodPost, "/api/workspace/orca-pairing", strings.NewReader(`{"mode":"local"}`))
 	recInactive := httptest.NewRecorder()
