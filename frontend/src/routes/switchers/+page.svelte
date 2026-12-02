@@ -74,7 +74,7 @@
 
 	{#if loading}
 		<div class="grid gap-3 sm:gap-4 md:grid-cols-2">
-			{#each [1, 2, 3, 4] as idx (idx)}
+			{#each [1, 2, 3, 4, 5] as idx (idx)}
 				<Card.Root>
 					<Card.Header>
 						<Skeleton class="h-5 w-32" />

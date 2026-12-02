@@ -627,7 +627,8 @@ class ControlPlaneStore {
 			php: 'PHP',
 			python: 'Python',
 			pg: 'PostgreSQL',
-			java: 'Java OpenJDK'
+			java: 'Java OpenJDK',
+			sdkmanager: 'Android SDK (sdkmanager)'
 		};
 		const label = labels[type] ?? type.toUpperCase();
 

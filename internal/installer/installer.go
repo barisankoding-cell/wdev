@@ -847,50 +847,30 @@ func (inst *Installer) installMoldOfficial(ctx context.Context, cb LogCallback) 
 // 6. Android SDK
 func (inst *Installer) InstallAndroidSDK(ctx context.Context, cb LogCallback) error {
 	cb("--- [6] Memasang Android SDK & CLI Tools ---")
-	sdkDir := "/usr/local/android-sdk"
-	_ = inst.runCmd(ctx, cb, "mkdir", "-p", sdkDir)
+	sdkDir := defaultAndroidSDKDir
+	sdkManager := filepath.Join(sdkDir, "cmdline-tools", "latest", "bin", "sdkmanager")
 
-	cmdlineDir := filepath.Join(sdkDir, "cmdline-tools")
-	latestDir := filepath.Join(cmdlineDir, "latest")
-	sdkManager := filepath.Join(latestDir, "bin", "sdkmanager")
+	_, alreadyInstalled := os.Stat(sdkManager)
+	if alreadyInstalled != nil {
+		if err := inst.ensureAndroidCmdlineTools(ctx, cb, sdkDir); err != nil {
+			return err
+		}
+	} else {
+		cb("Android Command Line Tools sudah terpasang, memperbarui komponen SDK...")
+	}
 
 	if _, err := os.Stat(sdkManager); err == nil {
-		cb("Android Command Line Tools sudah terpasang, memperbarui komponen SDK...")
-		_ = inst.runCmdStdin(ctx, cb, strings.Repeat("y\n", 50), sdkManager, "--sdk_root="+sdkDir, "--licenses")
-		_ = inst.runCmd(ctx, cb, sdkManager, fmt.Sprintf("--sdk_root=%s", sdkDir), "--update")
-		_ = inst.runCmd(ctx, cb, sdkManager, fmt.Sprintf("--sdk_root=%s", sdkDir), "platform-tools", "build-tools;34.0.0", "build-tools;35.0.0", "platforms;android-34", "platforms;android-35")
-	} else {
-		zipName := "commandlinetools-linux-11076708_latest.zip"
-		url := "https://dl.google.com/android/repository/" + zipName
-		tmpDir, err := os.MkdirTemp("", "wdev-android-*")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(tmpDir)
-		tmpZip := filepath.Join(tmpDir, zipName)
-
-		cb("Mengunduh Android Command Line Tools...")
-		if err := downloadFile(url, tmpZip); err != nil {
-			return err
-		}
-
-		_ = inst.runCmd(ctx, cb, "mkdir", "-p", cmdlineDir)
-		if err := inst.runCmd(ctx, cb, "unzip", "-qo", tmpZip, "-d", cmdlineDir); err != nil {
-			return err
-		}
-
-		// Google requires cmdline-tools/latest structure
-		extractedDir := filepath.Join(cmdlineDir, "cmdline-tools")
-		if _, err := os.Stat(extractedDir); err == nil {
-			_ = inst.runCmd(ctx, cb, "rm", "-rf", latestDir)
-			_ = inst.runCmd(ctx, cb, "mv", extractedDir, latestDir)
-		}
-
 		cb("Menerima lisensi Android SDK...")
-		if _, err := os.Stat(sdkManager); err == nil {
-			_ = inst.runCmdStdin(ctx, cb, strings.Repeat("y\n", 50), sdkManager, "--sdk_root="+sdkDir, "--licenses")
-			_ = inst.runCmd(ctx, cb, sdkManager, fmt.Sprintf("--sdk_root=%s", sdkDir), "platform-tools", "build-tools;34.0.0", "build-tools;35.0.0", "platforms;android-34", "platforms;android-35")
+		_ = inst.runCmdStdin(ctx, cb, strings.Repeat("y\n", 50), sdkManager, "--sdk_root="+sdkDir, "--licenses")
+		if alreadyInstalled == nil {
+			_ = inst.runCmd(ctx, cb, sdkManager, fmt.Sprintf("--sdk_root=%s", sdkDir), "--update")
 		}
+		_ = inst.runCmd(
+			ctx, cb, sdkManager, fmt.Sprintf("--sdk_root=%s", sdkDir),
+			"platform-tools",
+			"build-tools;34.0.0", "build-tools;35.0.0", "build-tools;36.0.0",
+			"platforms;android-34", "platforms;android-35", "platforms;android-36",
+		)
 	}
 
 	inst.finalizeSDKDirOwnership(ctx, cb, sdkDir)

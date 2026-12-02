@@ -303,10 +303,12 @@ func (t *TUI) menuMultiVersion() {
 		pg := info["pg"]
 		fmt.Printf("  %s[3]%s 🐘 PostgreSQL    (Aktif: %s%s%s | Tersedia: %s)\n", Bold, Reset, Green, pg.ActiveVersion, Reset, strings.Join(pg.AvailableVersions, ", "))
 		java := info["java"]
-		fmt.Printf("  %s[4]%s ☕ Java OpenJDK  (Aktif: %s%s%s | Tersedia: %s)\n", Bold, Reset, Green, java.ActiveVersion, Reset, strings.Join(java.AvailableVersions, ", "))
-		fmt.Printf("  %s[0]%s Kembali ke Menu Utama\n\n", Bold, Reset)
+		fmt.Printf(" %s[4]%s ☕ Java OpenJDK (Aktif: %s%s%s | Tersedia: %s)\n", Bold, Reset, Green, java.ActiveVersion, Reset, strings.Join(java.AvailableVersions, ", "))
+		sdk := info["sdkmanager"]
+		fmt.Printf(" %s[5]%s 🤖 Android SDK / sdkmanager (Aktif: %s%s%s | Tersedia: %s)\n", Bold, Reset, Green, sdk.ActiveVersion, Reset, strings.Join(sdk.AvailableVersions, ", "))
+		fmt.Printf(" %s[0]%s Kembali ke Menu Utama\n\n", Bold, Reset)
 
-		c := t.prompt("Pilih opsi [0-4]: ")
+		c := t.prompt("Pilih opsi [0-5]: ")
 		switch c {
 		case "1":
 			ver := t.prompt("Masukkan versi Node.js (contoh: 20, 22, 24): ")
@@ -344,6 +346,13 @@ func (t *TUI) menuMultiVersion() {
 					fmt.Printf("✓ Berhasil beralih ke Java OpenJDK %s\n", ver)
 				}
 				t.waitEnter()
+			}
+		case "5":
+			ver := t.prompt("Masukkan API Android SDK (contoh: 34, 35, 36): ")
+			if ver != "" {
+				t.runTask("Switch Android SDK (API "+ver+")", func(ctx context.Context, cb installer.LogCallback) error {
+					return t.inst.SwitchAndroidSDKVersion(ctx, cb, ver)
+				})
 			}
 		case "0", "q", "Q":
 			return

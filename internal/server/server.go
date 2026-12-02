@@ -1969,6 +1969,11 @@ func (s *Server) handleSwitchersAction(w http.ResponseWriter, r *http.Request) {
 		fn = func(ctx context.Context, cb func(string)) error {
 			return s.executeSwitchJava(ctx, cb, cleanVer)
 		}
+	case "sdkmanager", "android":
+		taskName = fmt.Sprintf("Switch Android SDK (sdkmanager) ke API %s", cleanVer)
+		fn = func(ctx context.Context, cb func(string)) error {
+			return s.executeSwitchSDKManager(ctx, cb, cleanVer)
+		}
 	default:
 		writeError(w, http.StatusBadRequest, "Tipe runtime tidak valid")
 		return
@@ -2177,6 +2182,10 @@ func (s *Server) executeSwitchJava(ctx context.Context, cb func(string), ver str
 
 	cb(fmt.Sprintf("✓ [SELESAI] Pengalihan ke Java %s berhasil.", cleanVer))
 	return nil
+}
+
+func (s *Server) executeSwitchSDKManager(ctx context.Context, cb func(string), ver string) error {
+	return s.installer.SwitchAndroidSDKVersion(ctx, cb, ver)
 }
 
 func (s *Server) handleCFStatus(w http.ResponseWriter, r *http.Request) {
@@ -3231,7 +3240,7 @@ func validateInstallItemLocale(rawComponent, rawVersion, lang string) (component
 		return component, "", ""
 	}
 	switch component {
-	case "node", "java", "postgres", "php", "php-stack":
+	case "node", "java", "postgres", "php", "php-stack", "android":
 		reqVersion = strings.TrimPrefix(reqVersion, "v")
 		if !runtimeVerRe.MatchString(reqVersion) {
 			return "", "", i18n.Pick(lang, "Invalid version parameter format", "Format parameter version tidak valid")
@@ -3500,9 +3509,17 @@ func (s *Server) resolveInstallTask(component, reqVersion string) (taskName stri
 			return s.installer.InstallJava(ctx, cb, ver)
 		}
 	case "android":
-		taskName = "Android SDK & Tools"
-		fn = func(ctx context.Context, cb func(string)) error {
-			return s.installer.InstallAndroidSDK(ctx, cb)
+		if reqVersion != "" {
+			taskName = "Android SDK (API " + reqVersion + ")"
+			ver := reqVersion
+			fn = func(ctx context.Context, cb func(string)) error {
+				return s.installer.SwitchAndroidSDKVersion(ctx, cb, ver)
+			}
+		} else {
+			taskName = "Android SDK & Tools"
+			fn = func(ctx context.Context, cb func(string)) error {
+				return s.installer.InstallAndroidSDK(ctx, cb)
+			}
 		}
 	case "android-avd", "avd", "emulator", "android-emulator":
 		ver := reqVersion

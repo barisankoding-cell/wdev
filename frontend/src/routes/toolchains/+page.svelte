@@ -191,7 +191,7 @@
 				onclick={() =>
 					cp.triggerInstall(
 						item.install_component,
-						cp.isWinDev || item.available_versions?.length ? item.latest_version || undefined : undefined
+						cp.isWinDev || item.available_versions?.includes(item.latest_version) ? item.latest_version || undefined : undefined
 					)}
 			>
 				<ArrowUpCircleIcon data-icon="inline-start" />
@@ -205,7 +205,7 @@
 				onclick={() =>
 					cp.triggerInstall(
 						item.install_component,
-						item.available_versions?.length ? item.installed_version || undefined : undefined
+						cp.isWinDev && item.available_versions?.length ? item.installed_version || undefined : item.available_versions?.includes(item.installed_version) ? item.installed_version : undefined
 					)}
 			>
 				<RefreshCwIcon data-icon="inline-start" />

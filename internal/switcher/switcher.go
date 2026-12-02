@@ -20,6 +20,7 @@ type RuntimeInfo struct {
 	ActiveVersion     string   `json:"active_version"`
 	ActiveMajor       string   `json:"active_major"`
 	AvailableVersions []string `json:"available_versions"`
+	InstalledVersions []string `json:"installed_versions,omitempty"`
 }
 
 type Manager struct {
@@ -44,10 +45,11 @@ func (m *Manager) getInstaller() *installer.Installer {
 
 func (m *Manager) GetAll() map[string]RuntimeInfo {
 	return map[string]RuntimeInfo{
-		"node": m.GetNodeInfo(),
-		"php":  m.GetPHPInfo(),
-		"pg":   m.GetPGInfo(),
-		"java": m.GetJavaInfo(),
+		"node":       m.GetNodeInfo(),
+		"php":        m.GetPHPInfo(),
+		"pg":         m.GetPGInfo(),
+		"java":       m.GetJavaInfo(),
+		"sdkmanager": m.GetSDKManagerInfo(),
 	}
 }
 
@@ -485,4 +487,95 @@ func (m *Manager) SwitchJava(ver string) error {
 	}
 
 	return nil
+}
+
+
+// Android SDK (sdkmanager)
+func (m *Manager) GetSDKManagerInfo() RuntimeInfo {
+	return getSDKManagerInfo("/usr/local/android-sdk", installer.AndroidSDKActiveStatePath)
+}
+
+func getSDKManagerInfo(sdkDir, statePath string) RuntimeInfo {
+	installed := installer.ScanInstalledAndroidPlatforms(sdkDir)
+	if installed == nil {
+		installed = []string{}
+	}
+
+	available := []string{"33", "34", "35", "36"}
+	addAvail := func(v string) {
+		for _, a := range available {
+			if a == v {
+				return
+			}
+		}
+		available = append(available, v)
+	}
+	for _, v := range installed {
+		addAvail(v)
+	}
+	sort.Slice(available, func(i, j int) bool {
+		ai, _ := strconv.Atoi(strings.Split(available[i], ".")[0])
+		aj, _ := strconv.Atoi(strings.Split(available[j], ".")[0])
+		if ai != aj {
+			return ai < aj
+		}
+		return available[i] < available[j]
+	})
+
+	sdkMgrBin := filepath.Join(sdkDir, "cmdline-tools", "latest", "bin", "sdkmanager")
+	hasSDKManager := false
+	if _, err := os.Stat(sdkMgrBin); err == nil {
+		hasSDKManager = true
+	} else if sdkDir == "/usr/local/android-sdk" {
+		if _, err := exec.LookPath("sdkmanager"); err == nil {
+			hasSDKManager = true
+		}
+	}
+
+	activeMajor := ""
+	if stateData, err := os.ReadFile(statePath); err == nil {
+		if norm, err := installer.NormalizeAndroidSDKAPIVersion(string(stateData)); err == nil {
+			for _, v := range installed {
+				if v == norm {
+					activeMajor = norm
+					break
+				}
+			}
+		}
+	}
+	if activeMajor == "" && len(installed) > 0 {
+		activeMajor = installed[len(installed)-1]
+	}
+
+	active := "None"
+	if activeMajor != "" {
+		btVer := installer.MatchingBuildToolsVersion(sdkDir, activeMajor)
+		if btVer != "" {
+			active = fmt.Sprintf("API %s (Build-Tools %s)", activeMajor, btVer)
+		} else {
+			active = fmt.Sprintf("API %s", activeMajor)
+		}
+	} else if hasSDKManager {
+		active = "cmdline-tools"
+	}
+
+	return RuntimeInfo{
+		Name:              "Android SDK (sdkmanager)",
+		ActiveVersion:     active,
+		ActiveMajor:       activeMajor,
+		AvailableVersions: available,
+		InstalledVersions: installed,
+	}
+}
+
+func (m *Manager) SwitchSDKManager(ver string) error {
+	cleanVer, err := installer.NormalizeAndroidSDKAPIVersion(ver)
+	if err != nil {
+		return err
+	}
+	inst := m.getInstaller()
+	ensureInteractiveSudoForCLI(inst)
+	return inst.SwitchAndroidSDKVersion(context.Background(), func(line string) {
+		fmt.Println(line)
+	}, cleanVer)
 }

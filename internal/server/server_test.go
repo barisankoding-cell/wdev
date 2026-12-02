@@ -3333,3 +3333,56 @@ func TestSystemRestartEndpoint(t *testing.T) {
 		t.Fatalf("failed rebootFn = %d, want 500", recErr.Code)
 	}
 }
+
+
+func TestSwitchersIncludesSDKManagerAndInstallAndroidValidation(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.New(filepath.Join(dir, "switchers.db"))
+	if err != nil {
+		t.Fatalf("failed to create store: %v", err)
+	}
+	defer db.Close()
+
+	cfg := &config.Config{HTTPHost: "127.0.0.1", HTTPPort: "3200", WdevEtc: dir}
+	authMgr := auth.New(cfg, db)
+	pdnsMgr := pdns.New(cfg, db)
+	mailMgr := mail.New(cfg, db, pdnsMgr)
+	inst := installer.New(cfg, db)
+	srv := New(cfg, db, runner.New(db), inst, nil, nil, nil, pdnsMgr, mailMgr, authMgr)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/switchers", nil)
+	srv.handleSwitchers(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/switchers = %d, want 200", rec.Code)
+	}
+
+	var switchers map[string]struct {
+		Name              string   `json:"name"`
+		AvailableVersions []string `json:"available_versions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &switchers); err != nil {
+		t.Fatalf("decode /api/switchers: %v", err)
+	}
+	sdk, ok := switchers["sdkmanager"]
+	if !ok {
+		t.Fatalf("expected sdkmanager in /api/switchers, got keys %v", switchers)
+	}
+	has36 := false
+	for _, v := range sdk.AvailableVersions {
+		if v == "36" {
+			has36 = true
+			break
+		}
+	}
+	if !has36 {
+		t.Fatalf("expected version 36 in sdkmanager available_versions, got %v", sdk.AvailableVersions)
+	}
+
+	if _, ver, errMsg := validateInstallItem("android", "36"); errMsg != "" || ver != "36" {
+		t.Fatalf("validateInstallItem(android, 36) = (%q, %q), want ver=36 without error", ver, errMsg)
+	}
+	if _, _, errMsg := validateInstallItem("android", "../bad"); errMsg == "" {
+		t.Fatal("expected error for invalid android version")
+	}
+}

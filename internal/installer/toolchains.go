@@ -716,14 +716,7 @@ func (inst *Installer) GetToolchainStatusesLocale(ctx context.Context, forceRefr
 					}
 				}
 			}
-			var platforms []string
-			if entries, err := os.ReadDir(filepath.Join(sdkDir, "platforms")); err == nil {
-				for _, e := range entries {
-					if e.IsDir() && strings.HasPrefix(e.Name(), "android-") {
-						platforms = append(platforms, strings.TrimPrefix(e.Name(), "android-"))
-					}
-				}
-			}
+			platforms := ScanInstalledAndroidPlatforms(sdkDir)
 			if toolsVer != "" {
 				installedVer = "Tools v" + toolsVer
 			} else {
@@ -738,16 +731,17 @@ func (inst *Installer) GetToolchainStatusesLocale(ctx context.Context, forceRefr
 			latestVer = "API 36 (Tools 23.0)"
 		}
 		items[5] = ToolchainStatus{
-			ID:               "android",
-			Name:             "🤖 Android SDK & CLI Tools",
-			Category:         "Mobile & Native",
-			Description:      i18n.Pick(loc, "Command Line Tools, Platform Tools, and SDK Platform APIs in /usr/local/android-sdk.", "Command Line Tools, Platform Tools, dan SDK Platform API di /usr/local/android-sdk."),
-			Installed:        installed,
-			InstalledVersion: installedVer,
-			ExtraInfo:        extra,
-			LatestVersion:    latestVer,
-			HasUpdate:        false,
-			InstallComponent: "android",
+			ID:                "android",
+			Name:              "🤖 Android SDK & CLI Tools",
+			Category:          "Mobile & Native",
+			Description:       i18n.Pick(loc, "Command Line Tools, Platform Tools, and SDK Platform APIs in /usr/local/android-sdk.", "Command Line Tools, Platform Tools, dan SDK Platform API di /usr/local/android-sdk."),
+			Installed:         installed,
+			InstalledVersion:  installedVer,
+			ExtraInfo:         extra,
+			LatestVersion:     latestVer,
+			HasUpdate:         false,
+			InstallComponent:  "android",
+			AvailableVersions: []string{"36", "35", "34", "33"},
 		}
 	}()
 

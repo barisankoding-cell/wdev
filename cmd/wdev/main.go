@@ -756,7 +756,7 @@ func main() {
 		}
 
 		if len(args) < 3 {
-			fmt.Println("Penggunaan: wdev switch <node|php|pg|java> <versi>")
+			fmt.Println("Penggunaan: wdev switch <node|php|pg|java|sdkmanager> <versi>")
 			os.Exit(1)
 		}
 
@@ -771,6 +771,8 @@ func main() {
 			err = swMgr.SwitchPG(ver)
 		case "java":
 			err = swMgr.SwitchJava(ver)
+		case "sdkmanager", "android":
+			err = swMgr.SwitchSDKManager(ver)
 		default:
 			fmt.Fprintf(os.Stderr, "Target switcher tidak dikenal: %s\n", target)
 			os.Exit(1)
@@ -1923,8 +1925,16 @@ func main() {
 				return inst.InstallJava(ctx, cb, ver)
 			}
 		case "android":
-			taskName = "Android SDK & Tools"
-			fn = inst.InstallAndroidSDK
+			if len(args) >= 3 {
+				ver := args[2]
+				taskName = "Android SDK (API " + ver + ")"
+				fn = func(ctx context.Context, cb func(string)) error {
+					return inst.SwitchAndroidSDKVersion(ctx, cb, ver)
+				}
+			} else {
+				taskName = "Android SDK & Tools"
+				fn = inst.InstallAndroidSDK
+			}
 		case "android-avd", "avd", "emulator", "android-emulator":
 			ver := "35"
 			if len(args) >= 3 {
