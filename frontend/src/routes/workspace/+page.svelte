@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import * as Alert from '#lib/components/ui/alert/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
 	import * as Field from '#lib/components/ui/field/index.js';
@@ -18,6 +19,7 @@
 	import { cp } from '#lib/stores/control-plane.svelte.js';
 	import type { WorkspaceStatus } from '#lib/types/api.js';
 	import { toast } from 'svelte-sonner';
+	import AlertCircleIcon from '@lucide/svelte/icons/alert-circle';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
 	import GlobeIcon from '@lucide/svelte/icons/globe';
@@ -148,6 +150,14 @@
 		{@const orca = workspace.orca}
 		{@const shell = workspace.shell}
 		{@const isHeadless = (orca.mode || 'headless').toLowerCase() === 'headless'}
+		{@const domainWebFallback =
+			orca.active && orca.web_client_available !== false && orca.domain_url
+				? orca.pairing_url
+					? `${orca.domain_url}/web-index.html#pairing=${encodeURIComponent(orca.pairing_url)}`
+					: orca.domain_url
+				: ''}
+		{@const workspaceWebClientUrl =
+			orca.web_client_url || orca.domain_web_client_url || domainWebFallback}
 		{@const selectedThemeKey = activeZshThemeKey(shell.active_theme || '')}
 
 		<div class="grid gap-4 lg:grid-cols-2">
@@ -306,6 +316,23 @@
 							{/if}
 						{/if}
 					</div>
+					{#if orca.active && !workspaceWebClientUrl && orca.web_client_available === false}
+						<Alert.Root class="mt-3 border-amber-500/40 bg-amber-500/10 py-2.5">
+							<AlertCircleIcon class="size-4 text-amber-600 dark:text-amber-400" />
+							<Alert.Description class="flex flex-wrap items-center justify-between gap-2 text-xs leading-relaxed">
+								<span>{t('workspace.orca.webClientMissingWarn')}</span>
+								<Button
+									size="sm"
+									variant="outline"
+									class="h-7 text-xs"
+									onclick={() => cp.triggerInstall(isHeadless ? 'orca-headless' : 'orca-update')}
+								>
+									<ArrowUpCircleIcon data-icon="inline-start" />
+									{t('workspace.orca.repairWebClientBtn')}
+								</Button>
+							</Alert.Description>
+						</Alert.Root>
+					{/if}
 				</Card.Content>
 
 				<Card.Footer class="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -326,21 +353,30 @@
 										{t('workspace.orca.startServiceBtn')}
 									{/if}
 								</Button>
-							{:else if orca.web_client_url}
+							{:else if workspaceWebClientUrl}
 								<Button
 									size="sm"
 									class="w-full sm:w-auto"
-									href={orca.web_client_url}
+									href={workspaceWebClientUrl}
 									target="_blank"
 									rel="noopener noreferrer"
 								>
 									<ExternalLinkIcon data-icon="inline-start" />
 									{t('workspace.orca.openWebClient')}
 								</Button>
+							{:else if orca.web_client_available === false}
+								<Button
+									size="sm"
+									class="w-full sm:w-auto"
+									onclick={() => cp.triggerInstall(isHeadless ? 'orca-headless' : 'orca-update')}
+								>
+									<ArrowUpCircleIcon data-icon="inline-start" />
+									{t('workspace.orca.repairWebClientBtn')}
+								</Button>
 							{/if}
 							{#if orca.has_update}
 								<Button
-									variant={!orca.active || orca.web_client_url ? 'outline' : 'default'}
+									variant={!orca.active || workspaceWebClientUrl ? 'outline' : 'default'}
 									size="sm"
 									class="flex-1 sm:flex-initial"
 									onclick={() => cp.triggerInstall('orca-update')}

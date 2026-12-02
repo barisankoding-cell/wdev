@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"wdev/internal/site"
 )
 
 // Severity tingkat temuan audit.
@@ -314,6 +315,23 @@ func (inst *Installer) AuditToolchain(ctx context.Context, cb LogCallback) []Fin
 		})
 	}
 
+	// Izin tulis PHP-FPM pada direktori situs PHP (storage, bootstrap/cache, public/temp, dll.).
+	if inst.store != nil {
+		if sites, err := inst.store.ListSites(); err == nil && len(sites) > 0 {
+			_, serverMode := inst.phpSiteManager()
+			for _, issue := range site.AuditPHPSitePermissions(sites, serverMode) {
+				findings = append(findings, Finding{
+					Severity: SeverityWarning,
+					Kind:     "php-site-perms",
+					Tool:     "php-fpm",
+					Detail:   fmt.Sprintf("%s (%s): %s", issue.Domain, issue.Path, issue.Reason),
+					Fixable:  true,
+					Paths:    []string{issue.Path},
+				})
+			}
+		}
+	}
+
 	// Duplikat entri PATH pada profil wdev + shell rc.
 	for _, line := range pathDuplicates(home) {
 		findings = append(findings, Finding{
@@ -493,6 +511,11 @@ func (inst *Installer) RepairToolchain(ctx context.Context, cb LogCallback, find
 		case "pgdg-libpq-shadow":
 			if err := inst.EnsureSystemLibpqPriority(ctx, cb); err != nil {
 				cb(fmt.Sprintf("[WARN] Gagal memulihkan prioritas libpq sistem: %v", err))
+			}
+		case "php-site-perms":
+			siteMgr, _ := inst.phpSiteManager()
+			if _, err := siteMgr.EnsureAllPHPSitePermissions(); err != nil {
+				cb(fmt.Sprintf("[WARN] Gagal menyelaraskan izin situs PHP: %v", err))
 			}
 		case "toolchain-perm", "rust-perm":
 			for _, p := range f.Paths {

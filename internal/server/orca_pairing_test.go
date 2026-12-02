@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"wdev/internal/cloudflare"
 	"wdev/internal/config"
 	"wdev/internal/installer"
 	"wdev/internal/store"
@@ -308,5 +309,232 @@ func TestHandleWorkspaceOrcaPairingAndStatus(t *testing.T) {
 	savedMode, _ = srv.loadOrcaPairingPrefs()
 	if savedMode != "local" {
 		t.Fatalf("expected mode='local' saved while inactive, got %q", savedMode)
+	}
+}
+
+func TestOrcaDomainPairingDetectsCloudflareExposureAndWebClientURL(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.New(filepath.Join(dir, "cf-pair.db"))
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	defer db.Close()
+
+	origPortFn := orcaPortOverrideFn
+	origActiveFn := isOrcaActiveForUserFn
+	origLAN := detectOrcaLANIPFn
+	origVPN := detectOrcaVPNIPFn
+	defer func() {
+		orcaPortOverrideFn = origPortFn
+		isOrcaActiveForUserFn = origActiveFn
+		detectOrcaLANIPFn = origLAN
+		detectOrcaVPNIPFn = origVPN
+	}()
+
+	orcaPortOverrideFn = func() int { return 6768 }
+	isOrcaActiveForUserFn = func(context.Context, string, string) bool { return true }
+	detectOrcaLANIPFn = func() string { return "192.168.10.20" }
+	detectOrcaVPNIPFn = func() string { return "" }
+
+	omitWebClientURL := false
+	restorePair := installer.SetOrcaPairExecFn(func(_ context.Context, _ string, args []string) ([]byte, error) {
+		addr := ""
+		isMobile := slices.Contains(args, "--mobile")
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "--address" {
+				addr = args[i+1]
+			}
+		}
+		endpoint := "ws://192.168.10.20:6768"
+		webBase := "http://192.168.10.20:6768"
+		if strings.HasPrefix(addr, "wss://") {
+			endpoint = addr
+			webBase = "https://" + strings.TrimPrefix(addr, "wss://")
+		}
+		scope := "runtime"
+		webURL := webBase + "/web-index.html#pairing=cf-test"
+		connMode := ""
+		if isMobile {
+			scope = "mobile"
+			webURL = ""
+			connMode = "local-only"
+		} else if omitWebClientURL {
+			webURL = ""
+		}
+		return json.Marshal(map[string]any{
+			"ok": true,
+			"result": map[string]any{
+				"available":      true,
+				"scope":          scope,
+				"pairingUrl":     "orca://pair?code=" + scope + "-" + endpoint,
+				"endpoint":       endpoint,
+				"webClientUrl":   webURL,
+				"connectionMode": connMode,
+			},
+		})
+	})
+	defer restorePair()
+
+	cfg := &config.Config{
+		HTTPHost: "127.0.0.1",
+		HTTPPort: "3200",
+		WdevEtc:  filepath.Join(dir, "etc"),
+	}
+	cfMgr := cloudflare.New(cfg, db)
+	var ingressRules []map[string]any
+	cfAPISrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/zones":
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"z1","name":"example.com","status":"active","account":{"id":"acct-123","name":"Kantor"}}],"result_info":{"page":1,"per_page":50,"total_pages":1,"count":1,"total_count":1}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/accounts/acct-123/cfd_tunnel/11111111-1111-1111-1111-111111111111/configurations":
+			if len(ingressRules) == 0 {
+				ingressRules = []map[string]any{{"service": "http_status:404"}}
+			}
+			b, _ := json.Marshal(map[string]any{"success": true, "result": map[string]any{"config": map[string]any{"ingress": ingressRules}}})
+			_, _ = w.Write(b)
+		case r.Method == http.MethodPut && r.URL.Path == "/accounts/acct-123/cfd_tunnel/11111111-1111-1111-1111-111111111111/configurations":
+			var body struct {
+				Config struct {
+					Ingress []map[string]any `json:"ingress"`
+				} `json:"config"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			ingressRules = body.Config.Ingress
+			b, _ := json.Marshal(map[string]any{"success": true, "result": map[string]any{"config": body.Config}})
+			_, _ = w.Write(b)
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/z1/dns_records":
+			_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/zones/z1/dns_records":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"rec-orca"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer cfAPISrv.Close()
+	cfMgr.SetAPIBaseURL(cfAPISrv.URL)
+
+	autoStart := false
+	// Base64 token: {"a":"acct-123","t":"11111111-1111-1111-1111-111111111111","s":"secret"}
+	if _, err := cfMgr.RegisterTokenProfile(cloudflare.TokenProfileOptions{
+		Name:      "kantor",
+		Token:     "eyJhIjoiYWNjdC0xMjMiLCJ0IjoiMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTExIiwicyI6InNlY3JldCJ9",
+		APIToken:  "api-tok-orca",
+		AutoStart: &autoStart,
+	}); err != nil {
+		t.Fatalf("RegisterTokenProfile: %v", err)
+	}
+	if _, err := cfMgr.ExposeWithOptions(cloudflare.ExposeOptions{
+		LocalDomain:         "orca.cf.example.com",
+		PublicHost:          "orca.cf.example.com",
+		Profile:             "kantor",
+		ServiceURL:          "http://127.0.0.1:6768",
+		DeferServiceRestart: true,
+	}); err != nil {
+		t.Fatalf("ExposeWithOptions: %v", err)
+	}
+
+	inst := installer.New(cfg, db)
+	srv := &Server{
+		cfg:       cfg,
+		store:     db,
+		installer: inst,
+		cfMgr:     cfMgr,
+		mux:       http.NewServeMux(),
+	}
+	srv.mux.HandleFunc("/api/workspace/status", srv.handleWorkspaceStatus)
+	srv.mux.HandleFunc("/api/workspace/orca-pairing", srv.handleWorkspaceOrcaPairing)
+
+	// 0. Even in default 'auto' mode BEFORE formal bind, /api/workspace/status detects CF exposure & domain_web_client_url
+	reqAutoWS := httptest.NewRequest(http.MethodGet, "/api/workspace/status", nil)
+	recAutoWS := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recAutoWS, reqAutoWS)
+	if recAutoWS.Code != http.StatusOK {
+		t.Fatalf("GET /api/workspace/status (auto) = %d: %s", recAutoWS.Code, recAutoWS.Body.String())
+	}
+	var autoWSResp struct {
+		Orca struct {
+			Domain             string `json:"domain"`
+			DomainURL          string `json:"domain_url"`
+			DomainWSURL        string `json:"domain_ws_url"`
+			DomainSSLProvider  string `json:"domain_ssl_provider"`
+			DomainWebClientURL string `json:"domain_web_client_url"`
+			WebClientAvailable bool   `json:"web_client_available"`
+		} `json:"orca"`
+	}
+	if err := json.Unmarshal(recAutoWS.Body.Bytes(), &autoWSResp); err != nil {
+		t.Fatalf("unmarshal auto workspace status: %v", err)
+	}
+	if autoWSResp.Orca.Domain != "orca.cf.example.com" ||
+		autoWSResp.Orca.DomainURL != "https://orca.cf.example.com" ||
+		autoWSResp.Orca.DomainWSURL != "wss://orca.cf.example.com" ||
+		autoWSResp.Orca.DomainSSLProvider != "cloudflare" ||
+		autoWSResp.Orca.DomainWebClientURL != "https://orca.cf.example.com/web-index.html#pairing=cf-test" ||
+		!autoWSResp.Orca.WebClientAvailable {
+		t.Fatalf("unexpected auto workspace status for CF-exposed Orca: %+v", autoWSResp.Orca)
+	}
+
+	// 1. Even before formal bind in orca_domain settings, domain pairing detects CF exposure on :6768
+	reqDom := httptest.NewRequest(http.MethodPost, "/api/workspace/orca-pairing", strings.NewReader(`{"mode":"domain"}`))
+	recDom := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recDom, reqDom)
+	if recDom.Code != http.StatusOK {
+		t.Fatalf("POST domain with CF exposure = %d: %s", recDom.Code, recDom.Body.String())
+	}
+	var st OrcaPairingState
+	if err := json.Unmarshal(recDom.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal POST domain: %v", err)
+	}
+	if st.Endpoint != "wss://orca.cf.example.com" ||
+		st.WebClientURL != "https://orca.cf.example.com/web-index.html#pairing=cf-test" ||
+		!st.WebClientAvailable {
+		t.Fatalf("unexpected domain pairing state with CF exposure: %+v", st)
+	}
+
+	// 2. /api/workspace/status exposes Cloudflare domain + Web Client URL even when exposed only via /cloudflare
+	reqWS := httptest.NewRequest(http.MethodGet, "/api/workspace/status", nil)
+	recWS := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recWS, reqWS)
+	if recWS.Code != http.StatusOK {
+		t.Fatalf("GET /api/workspace/status = %d: %s", recWS.Code, recWS.Body.String())
+	}
+	var wsResp struct {
+		Orca struct {
+			Domain             string `json:"domain"`
+			DomainURL          string `json:"domain_url"`
+			DomainWSURL        string `json:"domain_ws_url"`
+			DomainSSLProvider  string `json:"domain_ssl_provider"`
+			WebClientURL       string `json:"web_client_url"`
+			DomainWebClientURL string `json:"domain_web_client_url"`
+			WebClientAvailable bool   `json:"web_client_available"`
+		} `json:"orca"`
+	}
+	if err := json.Unmarshal(recWS.Body.Bytes(), &wsResp); err != nil {
+		t.Fatalf("unmarshal workspace status: %v", err)
+	}
+	if wsResp.Orca.Domain != "orca.cf.example.com" ||
+		wsResp.Orca.DomainURL != "https://orca.cf.example.com" ||
+		wsResp.Orca.DomainWSURL != "wss://orca.cf.example.com" ||
+		wsResp.Orca.DomainSSLProvider != "cloudflare" ||
+		wsResp.Orca.WebClientURL != "https://orca.cf.example.com/web-index.html#pairing=cf-test" ||
+		wsResp.Orca.DomainWebClientURL != "https://orca.cf.example.com/web-index.html#pairing=cf-test" ||
+		!wsResp.Orca.WebClientAvailable {
+		t.Fatalf("unexpected workspace status for CF-exposed Orca: %+v", wsResp.Orca)
+	}
+
+	// 3. When headless binary omits webClientUrl (no out/web), web_client_available must explicitly be false
+	omitWebClientURL = true
+	reqNoWeb := httptest.NewRequest(http.MethodGet, "/api/workspace/orca-pairing", nil)
+	recNoWeb := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recNoWeb, reqNoWeb)
+	if recNoWeb.Code != http.StatusOK {
+		t.Fatalf("GET pairing without webClientUrl = %d: %s", recNoWeb.Code, recNoWeb.Body.String())
+	}
+	var stNoWeb OrcaPairingState
+	if err := json.Unmarshal(recNoWeb.Body.Bytes(), &stNoWeb); err != nil {
+		t.Fatalf("unmarshal pairing without webClientUrl: %v", err)
+	}
+	if stNoWeb.WebClientAvailable || stNoWeb.WebClientURL != "" {
+		t.Fatalf("expected web_client_available=false and empty web_client_url when orca omits webClientUrl, got: %+v", stNoWeb)
 	}
 }

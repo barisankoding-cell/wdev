@@ -344,7 +344,7 @@ func (inst *Installer) GetComponentStatuses(ctx context.Context) map[string]Setu
 				break
 			}
 		}
-		if !installed && findOrcaServerBinary() != "" {
+		if !installed && orcaServerBinaryFn() != "" {
 			installed = true
 		}
 		if !installed && userHome != "" {
@@ -359,7 +359,7 @@ func (inst *Installer) GetComponentStatuses(ctx context.Context) map[string]Setu
 			}
 		}
 		if !installed {
-			if bin := findToolFn("orca-ide", "orca"); bin != "" && !isWdevBinaryLink(bin) {
+			if bin := findToolFn("orca-ide", "orca"); bin != "" && !isWdevBinaryLink(bin) && !isGnomeOrcaScreenReader(bin) {
 				installed = true
 			}
 		}
@@ -414,6 +414,24 @@ func (inst *Installer) GetComponentStatuses(ctx context.Context) map[string]Setu
 	set("php-stack", phpStackInstalled, "")
 
 	return res
+}
+
+func isGnomeOrcaScreenReader(bin string) bool {
+	if filepath.Base(bin) != "orca" {
+		return false
+	}
+	f, err := os.Open(bin)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 256)
+	n, _ := f.Read(buf)
+	if n == 0 {
+		return false
+	}
+	head := string(buf[:n])
+	return strings.HasPrefix(head, "#!") && strings.Contains(head, "python") && strings.Contains(head, "Orca")
 }
 
 func detectZshTheme(zshrcPath string) string {

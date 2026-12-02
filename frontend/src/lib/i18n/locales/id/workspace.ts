@@ -40,6 +40,9 @@ export const workspaceId: WidenStrings<typeof workspaceEn> = {
 		syncBlocked: 'Tertahan (Orca terbuka)',
 		updateBtn: 'Update v{version}',
 		openWebClient: 'Buka Web Client',
+		webClientMissingWarn:
+			'Aset Browser Web Client (out/web) belum terpasang di server headless ini, sehingga Buka Web Client belum tersedia.',
+		repairWebClientBtn: 'Pasang Web Client',
 		infoPairingBtn: 'Info & Pairing',
 		domainBtn: 'Domain & Tunnel',
 		restarting: 'Memulai ulang...',

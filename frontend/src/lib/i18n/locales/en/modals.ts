@@ -245,6 +245,9 @@ export const modalsEn = {
 		wsUrlLabel: 'WebSocket Endpoint (Desktop / Custom)',
 		webClientPairingLabel: 'Web Client Pairing URL (Browser IDE)',
 		openWebClientBtn: 'Open Web Client',
+		webClientMissingWarn:
+			'Browser Web Client assets (out/web) are not installed on Orca Headless yet, so the domain cannot open Web Client.',
+		repairWebClientBtn: 'Install Web Client',
 		openPairingQrBtn: 'Info & Pairing (QR)',
 		startOrcaBtn: 'Start Orca ADE',
 		startingOrcaToast: 'Orca ADE service started.',

@@ -459,6 +459,13 @@
 				{@const isFormalBound = Boolean(status.bound)}
 				{@const cfExp = status.detected_cf_exposure}
 				{@const cardURL = status.domain_url || status.detected_proxy_url || ''}
+				{@const effectiveWebClientURL =
+					status.domain_web_client_url ||
+					(status.web_client_available !== false && cardURL && status.pairing_url
+						? `${cardURL}/web-index.html#pairing=${encodeURIComponent(status.pairing_url)}`
+						: '') ||
+					status.web_client_url ||
+					''}
 				{@const wsURL = status.ws_url || ''}
 				{@const rawProvider = status.ssl_provider || status.detected_proxy_ssl_provider || ''}
 				{@const cardProvider =
@@ -553,30 +560,55 @@
 						</div>
 					{/if}
 
-					{#if status.orca_active && status.web_client_url}
+					{#if status.orca_active && effectiveWebClientURL}
 						<div class="space-y-1">
 							<div class="text-[11px] font-medium text-muted-foreground">
 								{t('modals.orcaDomain.webClientPairingLabel')}
 							</div>
 							<div class="flex flex-wrap items-center gap-2">
 								<code class="min-w-0 flex-1 truncate rounded border bg-background px-2 py-1 font-mono">
-									{status.web_client_url}
+									{effectiveWebClientURL}
 								</code>
 								<Button
 									size="sm"
 									variant="outline"
 									class="h-7 px-2 text-xs"
-									onclick={() => copyText(status?.web_client_url || '')}
+									onclick={() => copyText(effectiveWebClientURL)}
 								>
 									<CopyIcon class="size-3.5" />
 									{t('common.actions.copy')}
 								</Button>
-								<Button size="sm" class="h-7 px-2 text-xs" href={status.web_client_url} target="_blank" rel="noopener">
+								<Button
+									size="sm"
+									class="h-7 px-2 text-xs"
+									href={effectiveWebClientURL}
+									target="_blank"
+									rel="noopener noreferrer"
+								>
 									<ExternalLinkIcon class="size-3.5" />
 									{t('modals.orcaDomain.openWebClientBtn')}
 								</Button>
 							</div>
 						</div>
+					{:else if status.orca_active && status.web_client_available === false}
+						<Alert.Root class="border-amber-500/40 bg-amber-500/10 py-2.5">
+							<AlertCircleIcon class="size-4 text-amber-600 dark:text-amber-400" />
+							<Alert.Description class="flex flex-wrap items-center justify-between gap-2 text-xs leading-relaxed">
+								<span>{t('modals.orcaDomain.webClientMissingWarn')}</span>
+								<Button
+									type="button"
+									size="sm"
+									variant="outline"
+									class="h-7 text-xs"
+									onclick={() => {
+										open = false;
+										cp.triggerInstall(status?.orca_mode === 'headless' ? 'orca-headless' : 'orca-update');
+									}}
+								>
+									{t('modals.orcaDomain.repairWebClientBtn')}
+								</Button>
+							</Alert.Description>
+						</Alert.Root>
 					{/if}
 
 					{#if status.ssl_expires_at}
@@ -708,6 +740,12 @@
 				</Dialog.Footer>
 			{:else if status.detected_cf_exposure}
 				{@const detCF = status.detected_cf_exposure}
+				{@const detWebClientURL =
+					status.domain_web_client_url ||
+					(status.web_client_available !== false && detCF.url && status.pairing_url
+						? `${detCF.url}/web-index.html#pairing=${encodeURIComponent(status.pairing_url)}`
+						: '') ||
+					''}
 				<div class="space-y-3 rounded-lg border bg-muted/40 p-3.5 text-xs">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex items-center gap-2">
@@ -750,6 +788,57 @@
 							{t('common.actions.open')}
 						</Button>
 					</div>
+
+					{#if status.orca_active && detWebClientURL}
+						<div class="space-y-1">
+							<div class="text-[11px] font-medium text-muted-foreground">
+								{t('modals.orcaDomain.webClientPairingLabel')}
+							</div>
+							<div class="flex flex-wrap items-center gap-2">
+								<code class="min-w-0 flex-1 truncate rounded border bg-background px-2 py-1 font-mono">
+									{detWebClientURL}
+								</code>
+								<Button
+									size="sm"
+									variant="outline"
+									class="h-7 px-2 text-xs"
+									onclick={() => copyText(detWebClientURL)}
+								>
+									<CopyIcon class="size-3.5" />
+									{t('common.actions.copy')}
+								</Button>
+								<Button
+									size="sm"
+									class="h-7 px-2 text-xs"
+									href={detWebClientURL}
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									<ExternalLinkIcon class="size-3.5" />
+									{t('modals.orcaDomain.openWebClientBtn')}
+								</Button>
+							</div>
+						</div>
+					{:else if status.orca_active && status.web_client_available === false}
+						<Alert.Root class="border-amber-500/40 bg-amber-500/10 py-2.5">
+							<AlertCircleIcon class="size-4 text-amber-600 dark:text-amber-400" />
+							<Alert.Description class="flex flex-wrap items-center justify-between gap-2 text-xs leading-relaxed">
+								<span>{t('modals.orcaDomain.webClientMissingWarn')}</span>
+								<Button
+									type="button"
+									size="sm"
+									variant="outline"
+									class="h-7 text-xs"
+									onclick={() => {
+										open = false;
+										cp.triggerInstall(status?.orca_mode === 'headless' ? 'orca-headless' : 'orca-update');
+									}}
+								>
+									{t('modals.orcaDomain.repairWebClientBtn')}
+								</Button>
+							</Alert.Description>
+						</Alert.Root>
+					{/if}
 
 					{#if !detCF.active && detCF.profile}
 						<Alert.Root class="border-amber-500/40 bg-amber-500/10 py-2.5">

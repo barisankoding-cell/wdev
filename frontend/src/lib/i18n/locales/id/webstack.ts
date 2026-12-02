@@ -76,6 +76,7 @@ export const webstackId: WidenStrings<typeof webstackEn> = {
 		menuStopService: 'Stop Service',
 		menuStartService: 'Start Service',
 		menuEditVhost: 'Ubah Virtual Host',
+		menuFixPhpPerms: 'Perbaiki Izin Tulis PHP',
 		menuOpenFiles: 'Buka File Manager',
 		menuOpenTerminal: 'Buka Terminal',
 		menuRenewSsl: 'Perbarui SSL',
@@ -95,7 +96,8 @@ export const webstackId: WidenStrings<typeof webstackEn> = {
 			appActionPrompt: 'Mengontrol service systemd untuk {domain} memerlukan hak akses administrator (sudo).',
 			appBuildPrompt: 'Menjalankan build & restart service {domain} memerlukan hak akses administrator (sudo).',
 			letsEncryptPrompt: "Penerbitan sertifikat Let's Encrypt untuk {domain} memerlukan hak akses administrator (sudo).",
-			deleteSitePrompt: 'Penghapusan konfigurasi Nginx untuk {domain} memerlukan hak akses administrator (sudo).'
+			deleteSitePrompt: 'Penghapusan konfigurasi Nginx untuk {domain} memerlukan hak akses administrator (sudo).',
+			fixPermsPrompt: 'Menyelaraskan izin tulis PHP-FPM untuk {domain} memerlukan hak akses administrator (sudo).'
 		},
 		toast: {
 			loadFailed: 'Gagal memuat daftar virtual host',
@@ -124,7 +126,10 @@ export const webstackId: WidenStrings<typeof webstackEn> = {
 			deleteFailed: 'Gagal menghapus virtual host',
 			deleteSimpleTitle: 'Hapus Virtual Host',
 			deleteSimpleDesc: 'Hapus konfigurasi Nginx dan entri /etc/hosts untuk {domain}? Berkas dan folder proyek di {path} tidak akan dihapus.',
-			deleteSimpleBtn: 'Hapus VHost'
+			deleteSimpleBtn: 'Hapus VHost',
+			fixPermsDone: 'Izin tulis PHP ({identity}) untuk {domain} sudah sesuai.',
+			fixPermsUpdated: 'Izin tulis PHP ({identity}) untuk {domain} diperbarui pada {count} direktori.',
+			fixPermsFailed: 'Gagal menyelaraskan izin tulis PHP'
 		},
 		buildTerminalTitle: 'Build {domain} ({runtime})',
 		leTerminalTitle: "SSL Let's Encrypt: {domain}",

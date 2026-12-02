@@ -77,6 +77,7 @@ VIRTUAL HOST (NGINX):
                             Terbitkan & pasang SSL Let's Encrypt (certbot) pada vhost
   wdev site delete <domain> Hapus virtual host, SSL, dan entri /etc/hosts
   wdev site sync            Sinkronkan semua vhost ke /etc/hosts & sertifikat SSL
+  wdev site fix-perms [dom] Selaraskan izin tulis PHP-FPM (2775, grup, ACL, SELinux)
 
 RUNTIME SWITCHER:
   wdev switch list          Tampilkan versi Node, PHP, PostgreSQL, Java
@@ -377,6 +378,11 @@ func main() {
 		if _, err := siteMgr.EnsureProxyHTTPSForPHPVhosts(); err != nil {
 			fmt.Fprintf(os.Stderr, "Peringatan: sinkronisasi FastCGI HTTPS vhost gagal: %v\n", err)
 		}
+		if os.Geteuid() == 0 {
+			if _, err := siteMgr.EnsureAllPHPSitePermissions(); err != nil {
+				fmt.Fprintf(os.Stderr, "Peringatan: sinkronisasi izin situs PHP gagal: %v\n", err)
+			}
+		}
 		if _, err := pdnsMgr.EnsureEdgeRealIPConfig(); err != nil {
 			fmt.Fprintf(os.Stderr, "Peringatan: sinkronisasi Nginx real_ip Edge gagal: %v\n", err)
 		}
@@ -591,7 +597,7 @@ func main() {
 
 	case "site":
 		if len(args) < 2 {
-			fmt.Println("Penggunaan: wdev site <list|create|ssl|delete|sync>")
+			fmt.Println("Penggunaan: wdev site <list|create|ssl|delete|sync|fix-perms>")
 			os.Exit(1)
 		}
 		switch args[1] {
@@ -690,7 +696,32 @@ func main() {
 				fmt.Fprintf(os.Stderr, "Gagal sinkronisasi site: %v\n", err)
 				os.Exit(1)
 			}
-			fmt.Println("✓ Seluruh virtual host berhasil disinkronkan ke /etc/hosts dan sertifikat SSL.")
+			fmt.Println("✓ Seluruh virtual host berhasil disinkronkan ke /etc/hosts, izin PHP-FPM, dan sertifikat SSL.")
+
+		case "fix-perms", "fix-permissions", "perms":
+			domain := ""
+			if len(args) >= 3 {
+				domain = args[2]
+			}
+			reports, err := siteMgr.FixSitePermissions(domain)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Gagal menyelaraskan izin situs PHP: %v\n", err)
+				os.Exit(1)
+			}
+			if len(reports) == 0 {
+				fmt.Println("Tidak ada virtual host PHP aktif untuk diselaraskan.")
+				return
+			}
+			for _, rep := range reports {
+				if len(rep.UpdatedPaths) == 0 {
+					fmt.Printf("✓ %-24s (PHP-FPM %s:%s) — izin sudah sesuai\n", rep.Domain, rep.FPMUser, rep.FPMGroup)
+				} else {
+					fmt.Printf("✓ %-24s (PHP-FPM %s:%s) — diperbarui: %s\n", rep.Domain, rep.FPMUser, rep.FPMGroup, strings.Join(rep.UpdatedPaths, ", "))
+				}
+				for _, w := range rep.Warnings {
+					fmt.Fprintf(os.Stderr, "  [WARN] %s\n", w)
+				}
+			}
 
 		case "ssl", "letsencrypt":
 			if len(args) < 3 {

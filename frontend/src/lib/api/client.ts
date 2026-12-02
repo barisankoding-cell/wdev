@@ -54,6 +54,7 @@ import type {
 	PDNSExposePayload,
 	PHPConfig,
 	PHPInspectResult,
+	PHPPermissionReport,
 	PortStatusReport,
 	PostgresConfig,
 	PostgresCreateDBPayload,
@@ -285,6 +286,18 @@ export const api = {
 		}>(`/api/sites/${encodeURIComponent(domain)}`, {
 			method: 'PUT',
 			body: JSON.stringify(payload)
+		}),
+	fixSitePerms: (domain: string, sudoPass?: string) =>
+		apiFetch<{
+			status: string;
+			message?: string;
+			results?: PHPPermissionReport[];
+		}>('/api/sites/fix-perms', {
+			method: 'POST',
+			body: JSON.stringify({
+				domain,
+				...(sudoPass ? { sudo_pass: sudoPass } : {})
+			})
 		}),
 	inspectSiteDir: (path: string) =>
 		apiFetch<{ inspect: SiteAppInspectResult; suggested_port: number; suggested_run_user?: string; port_conflict_hint?: string }>('/api/sites/inspect-dir', {

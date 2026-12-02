@@ -37,6 +37,9 @@ export const workspaceEn = {
 		syncBlocked: 'Blocked (Orca open)',
 		updateBtn: 'Update v{version}',
 		openWebClient: 'Open Web Client',
+		webClientMissingWarn:
+			'Browser Web Client assets (out/web) are missing on this headless server, so Open Web Client is unavailable.',
+		repairWebClientBtn: 'Install Web Client',
 		infoPairingBtn: 'Info & Pairing',
 		domainBtn: 'Domain & Tunnel',
 		restarting: 'Restarting...',

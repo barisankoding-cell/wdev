@@ -2575,7 +2575,7 @@
 				</label>
 				<label for="fm-chmod-webowner" class="fm-touch-check cursor-pointer gap-2">
 					<Checkbox id="fm-chmod-webowner" bind:checked={chmodWebOwner} />
-					<span>{t('files.page.dialogs.webOwner1')}<code class="font-mono text-xs">www-data / nginx</code>{t('files.page.dialogs.webOwner2')}</span>
+					<span>{t('files.page.dialogs.webOwner1')}<code class="font-mono text-xs">www-data / apache / nginx</code>{t('files.page.dialogs.webOwner2')}</span>
 				</label>
 			</div>
 

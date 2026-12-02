@@ -1,6 +1,8 @@
 package installer
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"fmt"
 	"os"
@@ -37,10 +39,13 @@ func withIsolatedOrcaHost(t *testing.T) {
 	origDownload := downloadOrcaFileFn
 	origExtract := extractOrcaDebFn
 	origRPMInstall := runOrcaRPMInstallFn
+	origWebClient := ensureOrcaServerWebClientFn
 	origWaitStart := waitOrcaDesktopStartFn
 	origQuerySysd := queryUserSystemdEnvFn
 	origRunSysd := runOrcaSystemdRunFn
 	origDetached := startDetachedOrcaFn
+	origSELinux := selinuxEnforcingFn
+	origEnvBin := orcaEnvBinaryFn
 
 	t.Cleanup(func() {
 		orcaAppImagePath = origAppImg
@@ -65,10 +70,13 @@ func withIsolatedOrcaHost(t *testing.T) {
 		downloadOrcaFileFn = origDownload
 		extractOrcaDebFn = origExtract
 		runOrcaRPMInstallFn = origRPMInstall
+		ensureOrcaServerWebClientFn = origWebClient
 		waitOrcaDesktopStartFn = origWaitStart
 		queryUserSystemdEnvFn = origQuerySysd
 		runOrcaSystemdRunFn = origRunSysd
 		startDetachedOrcaFn = origDetached
+		selinuxEnforcingFn = origSELinux
+		orcaEnvBinaryFn = origEnvBin
 		ResetOrcaVersionCache()
 	})
 
@@ -98,6 +106,8 @@ func withIsolatedOrcaHost(t *testing.T) {
 	verifyOrcaServiceFn = func(context.Context, string, string, bool) error { return nil }
 	waitOrcaDesktopStartFn = func(context.Context, string, time.Duration) bool { return true }
 	queryUserSystemdEnvFn = func(context.Context, string, string) map[string]string { return nil }
+	selinuxEnforcingFn = func() bool { return false }
+	orcaEnvBinaryFn = findSystemEnvBinary
 }
 
 func TestFindExtractedOrcaDir(t *testing.T) {
@@ -990,5 +1000,395 @@ func TestControlOrcaServiceSystemUnitRunsRuntimeDepsAndVerifies(t *testing.T) {
 	}
 	if !depsCalled || !verifyCalled {
 		t.Fatalf("expected depsCalled && verifyCalled, got deps=%v verify=%v", depsCalled, verifyCalled)
+	}
+}
+
+func writeFakeOrcaServerTarball(t *testing.T, tarPath, version string) {
+	t.Helper()
+	f, err := os.Create(tarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz := gzip.NewWriter(f)
+	defer gz.Close()
+	tw := tar.NewWriter(gz)
+	defer tw.Close()
+
+	root := fmt.Sprintf("orca-server-%s-linux-x64", version)
+	files := map[string]struct {
+		body string
+		mode int64
+	}{
+		root + "/bin/orca-ide":          {body: "#!/bin/sh\necho " + version + "\n", mode: 0o755},
+		root + "/runtimes/node-x/bin/node": {body: "#!/bin/sh\nexit 0\n", mode: 0o755},
+		root + "/orcad/out/cli/index.js":   {body: "// cli\n", mode: 0o644},
+	}
+	for name, spec := range files {
+		hdr := &tar.Header{
+			Name: name,
+			Mode: spec.mode,
+			Size: int64(len(spec.body)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(spec.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestInstallOrcaServerTarballAfterUninstallPrefersUserUnitAndRestoresLaunchers(t *testing.T) {
+	withIsolatedOrcaHost(t)
+	orcaIsDebianHostFn = func() bool { return false }
+	orcaServerBinaryFn = findOrcaServerBinary
+	orcaSysUnitExistsFn = func() bool {
+		_, err := os.Stat(filepath.Join(orcaSystemUnitDir, "orca.service"))
+		return err == nil
+	}
+
+	home := t.TempDir()
+	// Simulasikan kondisi setelah uninstall: unit user tidak ada, tetapi mungkin pernah ada system unit usang
+	staleSysUnit := filepath.Join(orcaSystemUnitDir, "orca.service")
+	if err := os.WriteFile(staleSysUnit, []byte("[Unit]\nDescription=stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeBin := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "systemctl.log")
+	systemctlScript := "#!/bin/sh\necho \"$*\" >> " + strconv.Quote(logPath) + "\nexit 0\n"
+	sudoScript := "#!/bin/sh\nif [ \"$1\" = \"-n\" ]; then shift; fi\nexec \"$@\"\n"
+	runuserScript := "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--\" ]; then shift; break; fi\n  shift\ndone\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "systemctl"), []byte(systemctlScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, "sudo"), []byte(sudoScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, "runuser"), []byte(runuserScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	resolveOrcaUserFn = func() (string, string) { return "", home }
+	userSystemdAvailableFn = func(context.Context, LogCallback, string, string) bool { return true }
+	downloadOrcaFileFn = func(_ context.Context, _ string, dstPath string) error {
+		writeFakeOrcaServerTarball(t, dstPath, "1.4.286")
+		return nil
+	}
+	verifyCalls := 0
+	verifyIsSys := true
+	verifyOrcaServiceFn = func(_ context.Context, _ string, _ string, isSys bool) error {
+		verifyCalls++
+		verifyIsSys = isSys
+		return nil
+	}
+
+	inst := &Installer{isDebian: false, pkgMgr: "dnf"}
+	if err := inst.installOrcaServerTarball(context.Background(), func(string) {}, "1.4.286", nil); err != nil {
+		t.Fatalf("installOrcaServerTarball error: %v", err)
+	}
+
+	// Harus memakai systemd user unit ketika user systemd tersedia, dan membersihkan system unit
+	userUnitPath := filepath.Join(home, ".config", "systemd", "user", "orca.service")
+	unitBytes, err := os.ReadFile(userUnitPath)
+	if err != nil {
+		t.Fatalf("expected user orca.service at %s: %v", userUnitPath, err)
+	}
+	if !strings.Contains(string(unitBytes), "serve --supervise --force") {
+		t.Fatalf("expected --supervise --force in user unit:\n%s", string(unitBytes))
+	}
+	if _, statErr := os.Stat(staleSysUnit); !os.IsNotExist(statErr) {
+		t.Fatalf("expected stale system unit %s removed when user systemd available, err=%v", staleSysUnit, statErr)
+	}
+	if verifyCalls != 1 || verifyIsSys {
+		t.Fatalf("expected verifyOrcaServiceFn called once with isSystemUnit=false, got calls=%d isSys=%v", verifyCalls, verifyIsSys)
+	}
+
+	// Symlink /usr/local/bin/orca harus kembali menunjuk wdev, dan ~/.local/bin/orca-ide menunjuk server CLI
+	globalOrcaTarget, err := os.Readlink(filepath.Join(orcaGlobalBinDir, "orca"))
+	if err != nil || globalOrcaTarget != wdevExecutable() {
+		t.Fatalf("/usr/local/bin/orca -> %q (err=%v), want %q", globalOrcaTarget, err, wdevExecutable())
+	}
+	localOrcaIDETarget, err := os.Readlink(filepath.Join(home, ".local", "bin", "orca-ide"))
+	if err != nil || !strings.Contains(localOrcaIDETarget, "orca-server-1.4.286-linux-x64") {
+		t.Fatalf("~/.local/bin/orca-ide -> %q (err=%v), want server binary", localOrcaIDETarget, err)
+	}
+}
+
+func TestControlOrcaServiceMigratesBrokenSystemUnitToUserUnitWhenAvailable(t *testing.T) {
+	withIsolatedOrcaHost(t)
+	orcaIsDebianHostFn = func() bool { return false }
+	orcaServerBinaryFn = findOrcaServerBinary
+	orcaSysUnitExistsFn = func() bool {
+		_, err := os.Stat(filepath.Join(orcaSystemUnitDir, "orca.service"))
+		return err == nil
+	}
+
+	home := t.TempDir()
+	srvBin := filepath.Join(orcaServerDir, "orca-server-1.4.286-linux-x64", "bin", "orca-ide")
+	if err := os.MkdirAll(filepath.Dir(srvBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srvBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sysUnit := filepath.Join(orcaSystemUnitDir, "orca.service")
+	if err := os.WriteFile(sysUnit, []byte("[Unit]\nDescription=old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeBin, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, "sudo"), []byte("#!/bin/sh\nexec \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, "runuser"), []byte("#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = \"--\" ]; then shift; break; fi; shift; done; exec \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	resolveOrcaUserFn = func() (string, string) { return "", home }
+	userSystemdAvailableFn = func(context.Context, LogCallback, string, string) bool { return true }
+	verifyIsSys := true
+	verifyOrcaServiceFn = func(_ context.Context, _ string, _ string, isSys bool) error {
+		verifyIsSys = isSys
+		return nil
+	}
+
+	if err := ControlOrcaService(context.Background(), "start"); err != nil {
+		t.Fatalf("ControlOrcaService error: %v", err)
+	}
+	if verifyIsSys {
+		t.Fatal("expected migration to user unit (isSystemUnit=false)")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", "orca.service")); err != nil {
+		t.Fatalf("expected user orca.service created: %v", err)
+	}
+	if _, err := os.Stat(sysUnit); !os.IsNotExist(err) {
+		t.Fatalf("expected stale system unit removed, err=%v", err)
+	}
+}
+
+func TestOrcaServiceActiveIgnoresSystemScreenReaderUnitWhenUserUnitAbsent(t *testing.T) {
+	withIsolatedOrcaHost(t)
+	cur, err := osuser.Current()
+	if err != nil {
+		t.Skipf("os/user.Current unavailable: %v", err)
+	}
+	home := t.TempDir()
+	rtDir := filepath.Join(orcaRunUserRoot, cur.Uid)
+	if err := os.MkdirAll(filepath.Join(rtDir, "systemd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rtDir, "systemd", "private"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeBin := t.TempDir()
+	// Simulasikan /usr/lib/systemd/user/orca.service (GNOME screen reader) aktif walau unit user Orca ADE tidak ada
+	if err := os.WriteFile(filepath.Join(fakeBin, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if orcaServiceActive(context.Background(), cur.Username, home) {
+		t.Fatal("orcaServiceActive should be false when ~/.config/systemd/user/orca.service does not exist")
+	}
+}
+
+func TestEnsureOrcaSystemServiceUnitWrapsWithEnvWhenSELinuxEnforcing(t *testing.T) {
+	withIsolatedOrcaHost(t)
+	home := t.TempDir()
+	srvBin := filepath.Join(orcaServerDir, "orca-server-1.4.286-linux-x64", "bin", "orca-ide")
+	if err := os.MkdirAll(filepath.Dir(srvBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srvBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orcaServerBinaryFn = findOrcaServerBinary
+	selinuxEnforcingFn = func() bool { return true }
+	orcaEnvBinaryFn = func() string { return "/usr/bin/env" }
+
+	if err := ensureOrcaSystemServiceUnit(context.Background(), nil, "rhee", home); err != nil {
+		t.Fatalf("ensureOrcaSystemServiceUnit error: %v", err)
+	}
+
+	unitBytes, err := os.ReadFile(filepath.Join(orcaSystemUnitDir, "orca.service"))
+	if err != nil {
+		t.Fatalf("read system unit error: %v", err)
+	}
+	wantExec := "ExecStart=/usr/bin/env " + filepath.Join(home, ".local", "bin", "orca-ide") + " serve --supervise --force"
+	if !strings.Contains(string(unitBytes), wantExec) {
+		t.Fatalf("expected SELinux bin_t env wrapper %q in unit:\n%s", wantExec, string(unitBytes))
+	}
+}
+
+func TestUninstallThenReinstallOrcaHeadlessNonDebian(t *testing.T) {
+	withIsolatedOrcaHost(t)
+	orcaIsDebianHostFn = func() bool { return false }
+	orcaServerBinaryFn = findOrcaServerBinary
+	orcaUserUnitExistsFn = orcaUserUnitExists
+	orcaSysUnitExistsFn = func() bool {
+		_, err := os.Stat(filepath.Join(orcaSystemUnitDir, "orca.service"))
+		return err == nil
+	}
+
+	home := t.TempDir()
+	// Instalasi awal AppImage + unit user lama sebelum uninstall
+	if err := os.MkdirAll(filepath.Dir(orcaAppImagePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orcaAppImagePath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeOrcaMode(home, "", "headless"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOrcaUserServiceUnit("", home); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeBin := t.TempDir()
+	systemctlScript := "#!/bin/sh\nexit 0\n"
+	sudoScript := "#!/bin/sh\nif [ \"$1\" = \"-n\" ]; then shift; fi\nexec \"$@\"\n"
+	runuserScript := "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = \"--\" ]; then shift; break; fi; shift; done; exec \"$@\"\n"
+	for name, body := range map[string]string{
+		"systemctl": systemctlScript,
+		"sudo":      sudoScript,
+		"runuser":   runuserScript,
+	} {
+		if err := os.WriteFile(filepath.Join(fakeBin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	resolveOrcaUserFn = func() (string, string) { return "", home }
+	userSystemdAvailableFn = func(context.Context, LogCallback, string, string) bool { return true }
+	fetchOrcaReleaseFn = func(context.Context, string) (string, []ghReleaseAsset, error) {
+		return "v1.4.286", nil, nil
+	}
+	downloadOrcaFileFn = func(_ context.Context, _ string, dstPath string) error {
+		writeFakeOrcaServerTarball(t, dstPath, "1.4.286")
+		return nil
+	}
+
+	inst := &Installer{isDebian: false, pkgMgr: "other"}
+	if err := inst.UninstallOrca(context.Background(), func(string) {}, false); err != nil {
+		t.Fatalf("UninstallOrca error: %v", err)
+	}
+	if IsOrcaInstalled(home) {
+		t.Fatal("expected IsOrcaInstalled=false after UninstallOrca")
+	}
+
+	if err := inst.InstallOrca(context.Background(), func(string) {}, "headless"); err != nil {
+		t.Fatalf("InstallOrca headless after uninstall error: %v", err)
+	}
+	if !IsOrcaInstalled(home) {
+		t.Fatal("expected IsOrcaInstalled=true after reinstall headless")
+	}
+	if got := DetectOrcaInstalledVersion(context.Background(), "", home); got != "1.4.286" {
+		t.Fatalf("DetectOrcaInstalledVersion = %q, want 1.4.286", got)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", "orca.service")); err != nil {
+		t.Fatalf("expected user orca.service recreated after reinstall: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(orcaSystemUnitDir, "orca.service")); !os.IsNotExist(err) {
+		t.Fatalf("did not expect system orca.service when user systemd available, err=%v", err)
+	}
+}
+
+func TestHasOrcaWebClientAndHeadlessProvisioning(t *testing.T) {
+	withIsolatedOrcaHost(t)
+	orcaIsDebianHostFn = func() bool { return false }
+	orcaServerBinaryFn = findOrcaServerBinary
+	orcaUserUnitExistsFn = orcaUserUnitExists
+	orcaSysUnitExistsFn = func() bool {
+		_, err := os.Stat(filepath.Join(orcaSystemUnitDir, "orca.service"))
+		return err == nil
+	}
+
+	home := t.TempDir()
+	fakeBin := t.TempDir()
+	systemctlScript := "#!/bin/sh\nexit 0\n"
+	sudoScript := "#!/bin/sh\nif [ \"$1\" = \"-n\" ]; then shift; fi\nexec \"$@\"\n"
+	runuserScript := "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = \"--\" ]; then shift; break; fi; shift; done; exec \"$@\"\n"
+	for name, body := range map[string]string{
+		"systemctl": systemctlScript,
+		"sudo":      sudoScript,
+		"runuser":   runuserScript,
+	} {
+		if err := os.WriteFile(filepath.Join(fakeBin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	resolveOrcaUserFn = func() (string, string) { return "", home }
+	userSystemdAvailableFn = func(context.Context, LogCallback, string, string) bool { return true }
+	verifyOrcaServiceFn = func(context.Context, string, string, bool) error { return nil }
+	ensureOrcaRuntimeDepsFn = func(context.Context, LogCallback, string) error { return nil }
+
+	fetchOrcaReleaseFn = func(context.Context, string) (string, []ghReleaseAsset, error) {
+		return "v1.4.286", []ghReleaseAsset{
+			{Name: "orca-server-linux-x64.tar.gz", URL: "https://example.invalid/orca-server-linux-x64.tar.gz"},
+			{Name: "orca-ide_1.4.286_amd64.deb", URL: "https://example.invalid/orca-ide_1.4.286_amd64.deb"},
+		}, nil
+	}
+	downloadOrcaFileFn = func(_ context.Context, srcURL, dstPath string) error {
+		if strings.HasSuffix(srcURL, ".tar.gz") {
+			writeFakeOrcaServerTarball(t, dstPath, "1.4.286")
+			return nil
+		}
+		return os.WriteFile(dstPath, []byte("fake-deb"), 0o644)
+	}
+	extractOrcaDebFn = func(_ *Installer, _ context.Context, _ LogCallback, _, destDir string) error {
+		renDir := filepath.Join(destDir, "opt", "Orca", "resources", "app.asar.unpacked", "out", "renderer")
+		if err := os.MkdirAll(filepath.Join(renDir, "assets"), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(renDir, "web-index.html"), []byte("<html><body>Orca Web</body></html>"), 0o644); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(renDir, ".orca-web-client-files.json"), []byte(`["web-index.html","assets/app.js"]`), 0o644); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(renDir, "assets", "app.js"), []byte("console.log('ok')"), 0o644)
+	}
+
+	inst := &Installer{isDebian: false, pkgMgr: "dnf"}
+	if HasOrcaWebClient(home) {
+		t.Fatal("expected HasOrcaWebClient=false before install")
+	}
+	if err := inst.InstallOrca(context.Background(), func(string) {}, "headless"); err != nil {
+		t.Fatalf("InstallOrca(headless) error: %v", err)
+	}
+	if !HasOrcaWebClient(home) {
+		t.Fatal("expected HasOrcaWebClient=true after headless install with web client provisioning")
+	}
+	srvRoot := filepath.Join(orcaServerDir, "orca-server-1.4.286-linux-x64")
+	if _, err := os.Stat(filepath.Join(srvRoot, "out", "web", "web-index.html")); err != nil {
+		t.Fatalf("expected out/web/web-index.html in %s: %v", srvRoot, err)
+	}
+	if _, err := os.Stat(filepath.Join(srvRoot, "out", "web", "assets", "app.js")); err != nil {
+		t.Fatalf("expected out/web/assets/app.js in %s: %v", srvRoot, err)
+	}
+
+	// Jika out/web terhapus pada instalasi headless versi yang sudah mutakhir, UpdateOrca harus memperbaikinya.
+	if err := os.RemoveAll(filepath.Join(srvRoot, "out", "web")); err != nil {
+		t.Fatal(err)
+	}
+	if HasOrcaWebClient(home) {
+		t.Fatal("expected HasOrcaWebClient=false after removing out/web")
+	}
+	if err := inst.UpdateOrca(context.Background(), func(string) {}); err != nil {
+		t.Fatalf("UpdateOrca repair out/web error: %v", err)
+	}
+	if !HasOrcaWebClient(home) {
+		t.Fatal("expected HasOrcaWebClient=true after UpdateOrca repaired missing out/web")
 	}
 }

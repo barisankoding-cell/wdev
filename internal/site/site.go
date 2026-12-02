@@ -278,7 +278,13 @@ func (m *Manager) resolveAndValidateTarget(opts *CreateOptions, existing *store.
 		effectiveRoot := opts.RootPath
 		switch fw {
 		case "laravel", "ci4", "symfony":
-			effectiveRoot = filepath.Join(opts.RootPath, "public")
+			projRoot, pubRoot := ResolvePHPProjectAndPublicRoot(opts.RootPath, fw)
+			if projRoot != "" && pubRoot != "" {
+				opts.RootPath = projRoot
+				effectiveRoot = pubRoot
+			} else {
+				effectiveRoot = filepath.Join(opts.RootPath, "public")
+			}
 		}
 		return effectiveRoot, nil
 	}
@@ -428,12 +434,17 @@ func (m *Manager) CreateSite(opts CreateOptions) error {
 		if err := m.ensureDir(effectiveRoot, 0755); err != nil {
 			return fmt.Errorf("gagal membuat direktori root %s: %w", effectiveRoot, err)
 		}
+		m.ensureCreatedDirOwner(effectiveRoot, opts.Framework)
 		indexFile := filepath.Join(effectiveRoot, "index.php")
 		if !m.pathExists(indexFile) {
 			placeholder := fmt.Sprintf("<?php echo '<h1>Selamat Datang di %s</h1><p>Ditenagai oleh wdev & Nginx.</p>'; ?>", opts.Domain)
 			if err := m.writeFile(indexFile, []byte(placeholder), 0644); err != nil {
 				return fmt.Errorf("gagal menulis index default %s: %w", indexFile, err)
 			}
+			m.ensureCreatedFileOwner(indexFile)
+		}
+		if _, pErr := m.EnsurePHPSitePermissions(opts.RootPath, opts.Framework, opts.PHPVersion); pErr != nil {
+			return fmt.Errorf("gagal menyelaraskan izin PHP untuk %s: %w", opts.RootPath, pErr)
 		}
 	}
 
@@ -644,6 +655,7 @@ func (m *Manager) UpdateSite(domain string, opts CreateOptions) error {
 		if err := m.ensureDir(effectiveRoot, 0755); err != nil {
 			return fmt.Errorf("gagal membuat direktori root %s: %w", effectiveRoot, err)
 		}
+		m.ensureCreatedDirOwner(effectiveRoot, opts.Framework)
 		indexFile := filepath.Join(effectiveRoot, "index.php")
 		if !m.pathExists(indexFile) {
 			hasExistingIndex := false
@@ -655,8 +667,13 @@ func (m *Manager) UpdateSite(domain string, opts CreateOptions) error {
 			}
 			if !hasExistingIndex {
 				placeholder := fmt.Sprintf("<?php echo '<h1>Selamat Datang di %s</h1><p>Ditenagai oleh wdev & Nginx.</p>'; ?>", opts.Domain)
-				_ = m.writeFile(indexFile, []byte(placeholder), 0644)
+				if err := m.writeFile(indexFile, []byte(placeholder), 0644); err == nil {
+					m.ensureCreatedFileOwner(indexFile)
+				}
 			}
+		}
+		if _, pErr := m.EnsurePHPSitePermissions(opts.RootPath, opts.Framework, opts.PHPVersion); pErr != nil {
+			return fmt.Errorf("gagal menyelaraskan izin PHP untuk %s: %w", opts.RootPath, pErr)
 		}
 	}
 
@@ -1251,6 +1268,11 @@ func (m *Manager) SyncAll() error {
 	}
 	if _, err := m.EnsureProxyHTTPSForPHPVhosts(); err != nil {
 		return err
+	}
+	if !m.skipNginxExec {
+		if _, err := m.EnsureAllPHPSitePermissions(); err != nil {
+			return err
+		}
 	}
 	if m.skipNginxExec {
 		return nil

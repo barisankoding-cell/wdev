@@ -18,6 +18,7 @@ import (
 	"time"
 	"wdev/internal/config"
 	"wdev/internal/serviceconfig"
+	"wdev/internal/site"
 	"wdev/internal/store"
 )
 
@@ -1294,6 +1295,13 @@ func (inst *Installer) InstallPHP(ctx context.Context, cb LogCallback, ver strin
 		}
 	}
 
+	if inst.store != nil {
+		siteMgr, _ := inst.phpSiteManager()
+		if _, err := siteMgr.EnsureAllPHPSitePermissions(); err != nil {
+			cb(fmt.Sprintf("[WARN] Penyelarasan izin situs PHP: %v", err))
+		}
+	}
+
 	cb(fmt.Sprintf("✓ PHP & PHP-FPM %s berhasil dipasang.", ver))
 	return nil
 }
@@ -1419,24 +1427,31 @@ func (inst *Installer) InstallOrca(ctx context.Context, cb LogCallback, mode str
 }
 
 func (inst *Installer) UninstallOrca(ctx context.Context, cb LogCallback, purge bool) error {
-	targetUser, userHome := ResolveOrcaUser()
+	targetUser, userHome := resolveOrcaUserFn()
 
 	cb("==> Menghentikan layanan Orca ADE...")
-	if orcaSystemUnitExists() {
+	if orcaSysUnitExistsFn() {
 		_ = inst.runCmd(ctx, cb, "systemctl", "disable", "--now", "orca.service")
+	}
+	if fileExistsLocal(filepath.Join(orcaSystemUnitDir, "orca-update.timer")) {
 		_ = inst.runCmd(ctx, cb, "systemctl", "disable", "--now", "orca-update.timer")
 	}
 	if userHome != "" {
 		userSysdOK := isUserSystemdReachable(ctx, targetUser, userHome)
-		if orcaUserUnitExists(userHome) && userSysdOK {
+		hadUserUnit := orcaUserUnitExistsFn(userHome)
+		if hadUserUnit && userSysdOK {
 			_ = runAsUser(ctx, cb, targetUser, userHome, "systemctl", "--user", "disable", "--now", "orca.service")
 		}
-		if userSysdOK {
+		userTimerPath := filepath.Join(userHome, ".config", "systemd", "user", "orca-update.timer")
+		if fileExistsLocal(userTimerPath) && userSysdOK {
 			_ = runAsUser(ctx, cb, targetUser, userHome, "systemctl", "--user", "disable", "--now", "orca-update.timer")
 		}
 		removeOrcaUserServiceUnits(userHome)
 		if userSysdOK {
 			_ = runAsUser(ctx, cb, targetUser, userHome, "systemctl", "--user", "daemon-reload")
+			if hadUserUnit {
+				_ = runAsUser(ctx, cb, targetUser, userHome, "systemctl", "--user", "reset-failed", "orca.service")
+			}
 		}
 	}
 	_ = inst.runCmd(ctx, cb, "rm", "-f",
@@ -1445,17 +1460,18 @@ func (inst *Installer) UninstallOrca(ctx context.Context, cb LogCallback, purge 
 		filepath.Join(orcaSystemUnitDir, "orca-update.timer"),
 	)
 	_ = inst.runCmd(ctx, cb, "systemctl", "daemon-reload")
+	_ = inst.runCmd(ctx, cb, "systemctl", "reset-failed", "orca.service")
 
 	cb("==> Menghapus instalasi biner Orca ADE...")
 	_ = inst.runCmd(ctx, cb, "rm", "-rf",
-		"/usr/local/lib/orca-server",
-		"/usr/local/lib/orca-ide",
-		"/usr/local/bin/orca",
-		"/usr/local/bin/orca-ide",
-		"/usr/local/bin/orca-desktop",
-		"/usr/local/bin/orca-pair",
-		"/usr/local/bin/orca-switch",
-		"/usr/local/bin/orca-update",
+		orcaServerDir,
+		filepath.Dir(orcaAppImagePath),
+		filepath.Join(orcaGlobalBinDir, "orca"),
+		filepath.Join(orcaGlobalBinDir, "orca-ide"),
+		filepath.Join(orcaGlobalBinDir, "orca-desktop"),
+		filepath.Join(orcaGlobalBinDir, "orca-pair"),
+		filepath.Join(orcaGlobalBinDir, "orca-switch"),
+		filepath.Join(orcaGlobalBinDir, "orca-update"),
 	)
 	if userHome != "" {
 		_ = os.RemoveAll(orcaInstallDir(userHome))
@@ -1469,6 +1485,7 @@ func (inst *Installer) UninstallOrca(ctx context.Context, cb LogCallback, purge 
 		_ = os.Remove(filepath.Join(userHome, ".config", "autostart", "orca-ide.desktop"))
 		_ = os.Remove(filepath.Join(userHome, ".local", "share", "applications", "orca-ide.desktop"))
 		_ = os.Remove(filepath.Join(userHome, ".local", "share", "icons", "hicolor", "256x256", "apps", "orca-ide.png"))
+		cleanupStaleOrcaSingletonLocks(userHome)
 	}
 
 	// Bersihkan paket legacy jika sebelumnya dipasang via dpkg/rpm
@@ -2477,8 +2494,37 @@ func (inst *Installer) RunSelfCheck(ctx context.Context, cb LogCallback) error {
 		cb(line)
 	}
 
+	if inst.store != nil {
+		if sites, err := inst.store.ListSites(); err == nil && len(sites) > 0 {
+			_, serverMode := inst.phpSiteManager()
+			issues := site.AuditPHPSitePermissions(sites, serverMode)
+			cb("\nIzin tulis PHP-FPM pada situs:")
+			if len(issues) == 0 {
+				cb("  [OK] Semua folder tulis situs PHP sudah sesuai.")
+			} else {
+				for _, issue := range issues {
+					cb(fmt.Sprintf("  [!]  %-24s %s (%s)", issue.Domain, issue.Path, issue.Reason))
+				}
+				cb("  💡 Jalankan: sudo wdev site fix-perms (atau wdev install audit-fix)")
+			}
+		}
+	}
+
 	cb("\n✓ Self-check selesai.")
 	return nil
+}
+
+func (inst *Installer) phpSiteManager() (*site.Manager, string) {
+	serverMode := "local"
+	if inst.store != nil {
+		if val, err := inst.store.GetSetting("server_mode"); err == nil && strings.TrimSpace(val) != "" {
+			serverMode = strings.ToLower(strings.TrimSpace(val))
+		}
+	}
+	siteMgr := site.NewWithSudo(inst.cfg, inst.store, inst.GetSudoPassword)
+	mode := serverMode
+	siteMgr.SetServerModeFn(func() string { return mode })
+	return siteMgr, serverMode
 }
 
 func downloadFile(url, dstPath string) error {

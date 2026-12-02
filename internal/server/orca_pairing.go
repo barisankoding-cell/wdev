@@ -48,6 +48,7 @@ type OrcaPairingState struct {
 	VPNIP                string `json:"vpn_ip,omitempty"`
 	PairingURL           string `json:"pairing_url,omitempty"`
 	WebClientURL         string `json:"web_client_url,omitempty"`
+	WebClientAvailable   bool   `json:"web_client_available"`
 	Endpoint             string `json:"endpoint,omitempty"`
 	Error                string `json:"error,omitempty"`
 	MobilePairingURL     string `json:"mobile_pairing_url,omitempty"`
@@ -230,6 +231,13 @@ func (s *Server) resolveOrcaPairingTarget(mode, customAddr, lanIP, vpnIP, lang s
 			}
 		}
 		if dom == "" {
+			cfSummary := s.detectPortCFSummary("", "", s.orcaPortNumber(), "")
+			if cfSummary.Exposure != nil && strings.TrimSpace(cfSummary.Exposure.PublicHost) != "" {
+				dom = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cfSummary.Exposure.PublicHost), "."))
+				sslOn = true
+			}
+		}
+		if dom == "" {
 			return "", errors.New(i18n.Pick(lang, "No Orca ADE domain is configured. Bind a domain in Orca Domain settings first.", "Belum ada domain Orca ADE yang dikonfigurasi. Ikat domain terlebih dahulu di pengaturan Domain Orca."))
 		}
 		scheme := "wss"
@@ -363,11 +371,13 @@ func (s *Server) fetchOrcaPairingInternal(ctx context.Context, userHome, mode, c
 		out.state.PairingURL = rtRes.PairingURL
 		out.state.WebClientURL = rtRes.WebClientURL
 		out.state.Endpoint = rtRes.Endpoint
+		out.state.WebClientAvailable = strings.TrimSpace(rtRes.WebClientURL) != ""
 	} else {
 		msg, rejected := extractOrcaPairError(rtRes, rtErr, fallback)
 		out.state.Error = msg
 		out.runtimeExecErr = rtErr
 		out.runtimeRejected = rejected
+		out.state.WebClientAvailable = installer.HasOrcaWebClient(userHome)
 	}
 
 	if mobErr == nil && mobRes != nil && mobRes.Available {
@@ -405,12 +415,13 @@ func (s *Server) handleWorkspaceOrcaPairing(w http.ResponseWriter, r *http.Reque
 		}
 		if !active {
 			writeJSON(w, http.StatusOK, OrcaPairingState{
-				Status:        "ok",
-				Active:        false,
-				Mode:          mode,
-				CustomAddress: customAddr,
-				LocalIP:       lanIP,
-				VPNIP:         vpnIP,
+				Status:             "ok",
+				Active:             false,
+				Mode:               mode,
+				CustomAddress:      customAddr,
+				LocalIP:            lanIP,
+				VPNIP:              vpnIP,
+				WebClientAvailable: installer.HasOrcaWebClient(userHome),
 			})
 			return
 		}

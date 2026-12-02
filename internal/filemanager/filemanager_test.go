@@ -379,3 +379,21 @@ func TestChmodRejectsSpecialPermissionBits(t *testing.T) {
 		t.Fatalf("expected perm 0750, got %o", st.Mode().Perm())
 	}
 }
+
+func TestChmodWebOwnerAppliesSetgidOnDir(t *testing.T) {
+	mgr, root, _ := newTestFM(t)
+	dir := filepath.Join(root, "public", "temp")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Chmod([]string{dir}, "0775", true, true); err != nil {
+		t.Fatalf("Chmod with webOwner=true failed: %v", err)
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0775 || st.Mode()&os.ModeSetgid == 0 {
+		t.Fatalf("expected dir to have setgid + 0775 (2775), got mode=%v perm=%04o", st.Mode(), st.Mode().Perm())
+	}
+}

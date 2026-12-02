@@ -92,3 +92,53 @@ func TestGetComponentStatusesReportsInstalledAndBundles(t *testing.T) {
 		t.Fatalf("expected docker false when docker binary absent")
 	}
 }
+
+func TestGetComponentStatusesIgnoresGnomeScreenReaderOrca(t *testing.T) {
+	tmp := t.TempDir()
+	fakeUsrBin := filepath.Join(tmp, "usr", "bin")
+	if err := os.MkdirAll(fakeUsrBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gnomeOrca := filepath.Join(fakeUsrBin, "orca")
+	if err := os.WriteFile(gnomeOrca, []byte("#!/usr/bin/python3\n\"\"\"The main entry point for starting Orca.\"\"\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	prevFind := findToolFn
+	prevHome := resolveSetupUserHomeFn
+	prevOrcaHome := resolveSetupOrcaHomeFn
+	prevStat := statExistsFn
+	prevDir := dirExistsSetupFn
+	prevOrcaVer := detectOrcaVerFn
+	prevFindSrv := orcaServerBinaryFn
+	defer func() {
+		findToolFn = prevFind
+		resolveSetupUserHomeFn = prevHome
+		resolveSetupOrcaHomeFn = prevOrcaHome
+		statExistsFn = prevStat
+		dirExistsSetupFn = prevDir
+		detectOrcaVerFn = prevOrcaVer
+		orcaServerBinaryFn = prevFindSrv
+	}()
+
+	findToolFn = func(names ...string) string {
+		for _, n := range names {
+			if n == "orca" {
+				return gnomeOrca
+			}
+		}
+		return ""
+	}
+	resolveSetupUserHomeFn = func() string { return tmp }
+	resolveSetupOrcaHomeFn = func() (string, string) { return "testuser", tmp }
+	statExistsFn = func(string) bool { return false }
+	dirExistsSetupFn = func(string) bool { return false }
+	detectOrcaVerFn = func(context.Context, string, string) string { return "" }
+	orcaServerBinaryFn = func() string { return "" }
+
+	inst := &Installer{}
+	statuses := inst.GetComponentStatuses(context.Background())
+	if statuses["orca-desktop"].Installed || statuses["orca-headless"].Installed {
+		t.Fatalf("GNOME screen reader /usr/bin/orca must not be detected as Orca ADE: desktop=%+v headless=%+v", statuses["orca-desktop"], statuses["orca-headless"])
+	}
+}

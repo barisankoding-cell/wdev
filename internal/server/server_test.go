@@ -797,6 +797,73 @@ func TestHandleSiteSSLValidationAndStartTask(t *testing.T) {
 	}
 }
 
+func TestHandleSiteFixPermsValidationAndExec(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.New(filepath.Join(dir, "fix-perms.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	cfg := &config.Config{
+		NginxSitesAvail:  filepath.Join(dir, "sites-available"),
+		NginxSitesEnable: filepath.Join(dir, "sites-enabled"),
+		WebRootBase:      filepath.Join(dir, "www"),
+		HostsFile:        filepath.Join(dir, "hosts"),
+	}
+	_ = os.WriteFile(cfg.HostsFile, []byte("127.0.0.1 localhost\n"), 0644)
+
+	siteMgr := site.New(cfg, db)
+	siteMgr.SetSkipNginxExec(true)
+	if _, err := siteMgr.EnsureDomainStaticVhost("statis.test"); err != nil {
+		t.Fatal(err)
+	}
+	laraDir := filepath.Join(cfg.WebRootBase, "lara")
+	if err := os.MkdirAll(filepath.Join(laraDir, "public", "temp"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := siteMgr.CreateSite(site.CreateOptions{
+		Domain:     "lara.test",
+		RootPath:   laraDir,
+		PHPVersion: "8.4",
+		Framework:  "laravel",
+		SkipHosts:  true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := New(cfg, db, runner.New(db), installer.New(cfg, db), siteMgr, nil, nil, nil, nil, auth.New(cfg, db))
+
+	reqGet := httptest.NewRequest(http.MethodGet, "/api/sites/fix-perms", nil)
+	recGet := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recGet, reqGet)
+	if recGet.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/sites/fix-perms = %d, want 405", recGet.Code)
+	}
+
+	reqMissing := httptest.NewRequest(http.MethodPost, "/api/sites/fix-perms", strings.NewReader(`{"domain":"tidakada.test"}`))
+	recMissing := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recMissing, reqMissing)
+	if recMissing.Code != http.StatusNotFound {
+		t.Fatalf("POST /api/sites/fix-perms missing = %d, want 404", recMissing.Code)
+	}
+
+	reqStatic := httptest.NewRequest(http.MethodPost, "/api/sites/fix-perms", strings.NewReader(`{"domain":"statis.test"}`))
+	recStatic := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recStatic, reqStatic)
+	if recStatic.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/sites/fix-perms static = %d, want 400", recStatic.Code)
+	}
+
+	// Verify valid PHP site request returns 200 (or sudo_required when non-root needs chown)
+	reqOK := httptest.NewRequest(http.MethodPost, "/api/sites/fix-perms", strings.NewReader(`{"domain":"lara.test"}`))
+	recOK := httptest.NewRecorder()
+	srv.mux.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("POST /api/sites/fix-perms php = %d, body=%s", recOK.Code, recOK.Body.String())
+	}
+}
+
 func TestHandleSitesPostAutoAddsSubdomainARecordInVPSMode(t *testing.T) {
 	var patchedBody string
 	pdnsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

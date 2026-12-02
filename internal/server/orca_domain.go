@@ -295,7 +295,13 @@ func (s *Server) buildOrcaDomainSummary(ctx context.Context, lang string) map[st
 	}
 
 	pairMode, pairCustom := s.loadOrcaPairingPrefs()
+	effectiveDomainHost := domain
+	if effectiveDomainHost == "" && cfSummary.Exposure != nil {
+		effectiveDomainHost = strings.TrimSpace(cfSummary.Exposure.PublicHost)
+	}
+	webClientAvail := installer.HasOrcaWebClient(userHome)
 	var pairingURL, webClientURL, endpoint, mobilePairingURL, pairingErr string
+	var domainWebClientURL, domainPairingURL, domainEndpoint string
 	if orcaActive {
 		pairCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		pairState := s.fetchOrcaPairingWithConfig(pairCtx, userHome, pairMode, pairCustom, false, "", lang)
@@ -305,6 +311,23 @@ func (s *Server) buildOrcaDomainSummary(ctx context.Context, lang string) map[st
 		endpoint = pairState.Endpoint
 		mobilePairingURL = pairState.MobilePairingURL
 		pairingErr = pairState.Error
+		webClientAvail = pairState.WebClientAvailable
+
+		if pairMode == orcaPairingModeDomain {
+			domainWebClientURL = pairState.WebClientURL
+			domainPairingURL = pairState.PairingURL
+			domainEndpoint = pairState.Endpoint
+		} else if effectiveDomainHost != "" {
+			domCtx, domCancel := context.WithTimeout(ctx, 4*time.Second)
+			domState := s.fetchOrcaPairingWithConfig(domCtx, userHome, orcaPairingModeDomain, "", false, "", lang)
+			domCancel()
+			domainWebClientURL = domState.WebClientURL
+			domainPairingURL = domState.PairingURL
+			domainEndpoint = domState.Endpoint
+			if domState.WebClientAvailable {
+				webClientAvail = true
+			}
+		}
 	}
 
 	return map[string]any{
@@ -329,6 +352,10 @@ func (s *Server) buildOrcaDomainSummary(ctx context.Context, lang string) map[st
 		"pairing_address_mode":        pairMode,
 		"pairing_url":                 pairingURL,
 		"web_client_url":              webClientURL,
+		"web_client_available":        webClientAvail,
+		"domain_web_client_url":       domainWebClientURL,
+		"domain_pairing_url":          domainPairingURL,
+		"domain_endpoint":             domainEndpoint,
 		"endpoint":                    endpoint,
 		"mobile_pairing_url":          mobilePairingURL,
 		"pairing_error":               pairingErr,
@@ -552,6 +579,8 @@ func (s *Server) handleOrcaDomain(w http.ResponseWriter, r *http.Request) {
 				cancel()
 				resp["pairing_url"] = pairState.PairingURL
 				resp["web_client_url"] = pairState.WebClientURL
+				resp["web_client_available"] = pairState.WebClientAvailable
+				resp["domain_web_client_url"] = pairState.WebClientURL
 				resp["endpoint"] = pairState.Endpoint
 				resp["mobile_pairing_url"] = pairState.MobilePairingURL
 				if pairState.Error != "" {
@@ -609,6 +638,8 @@ func (s *Server) handleOrcaDomain(w http.ResponseWriter, r *http.Request) {
 				cancel()
 				resp["pairing_url"] = pairState.PairingURL
 				resp["web_client_url"] = pairState.WebClientURL
+				resp["web_client_available"] = pairState.WebClientAvailable
+				resp["domain_web_client_url"] = pairState.WebClientURL
 				resp["endpoint"] = pairState.Endpoint
 				resp["mobile_pairing_url"] = pairState.MobilePairingURL
 				if pairState.Error != "" {

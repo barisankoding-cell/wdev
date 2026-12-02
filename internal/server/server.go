@@ -132,6 +132,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/service-config/", s.handleServiceConfig)
 	s.mux.HandleFunc("/api/sites", s.handleSites)
 	s.mux.HandleFunc("/api/sites/ssl", s.handleSiteSSL)
+	s.mux.HandleFunc("/api/sites/fix-perms", s.handleSiteFixPerms)
 	s.mux.HandleFunc("/api/sites/inspect-dir", s.handleInspectSiteDir)
 	s.mux.HandleFunc("/api/sites/suggest-port", s.handleSuggestSitePort)
 	s.mux.HandleFunc("/api/sites/run-users", s.handleSiteRunUsers)
@@ -1797,6 +1798,50 @@ func (s *Server) handleSiteDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleSiteFixPerms(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, r)
+		return
+	}
+	var payload struct {
+		Domain   string `json:"domain"`
+		SudoPass string `json:"sudo_pass,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeError(w, http.StatusBadRequest, "Payload JSON tidak valid")
+		return
+	}
+	if payload.SudoPass != "" {
+		if !s.verifySudoPasswordWithRateLimit(w, r, payload.SudoPass, "Password sudo tidak valid: ") {
+			return
+		}
+	}
+	if s.siteMgr == nil {
+		writeError(w, http.StatusInternalServerError, "Site manager tidak tersedia")
+		return
+	}
+	reports, err := s.siteMgr.FixSitePermissions(payload.Domain)
+	if err != nil {
+		if strings.Contains(err.Error(), "tidak ditemukan") {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		if strings.Contains(err.Error(), "bukan situs PHP") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if s.writeSudoRequiredIfNeeded(w, err, "Menyelaraskan kepemilikan grup, izin tulis (2775), ACL, dan konteks SELinux memerlukan hak akses administrator (sudo).") {
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"results": reports,
+	})
 }
 
 func (s *Server) handleSiteSSL(w http.ResponseWriter, r *http.Request) {
@@ -4231,6 +4276,8 @@ func (s *Server) handleWorkspaceStatus(w http.ResponseWriter, r *http.Request) {
 		Port                 int                               `json:"port,omitempty"`
 		PID                  int                               `json:"pid,omitempty"`
 		WebClientURL         string                            `json:"web_client_url,omitempty"`
+		WebClientAvailable   bool                              `json:"web_client_available"`
+		DomainWebClientURL   string                            `json:"domain_web_client_url,omitempty"`
 		PairingURL           string                            `json:"pairing_url,omitempty"`
 		Endpoint             string                            `json:"endpoint,omitempty"`
 		PairingAddressMode   string                            `json:"pairing_address_mode,omitempty"`
@@ -4352,6 +4399,7 @@ func (s *Server) handleWorkspaceStatus(w http.ResponseWriter, r *http.Request) {
 		pairState := s.fetchOrcaPairingWithConfig(pairCtx, userHome, pairMode, pairCustom, false, "", i18n.FromRequest(r))
 		data.Orca.PairingURL = pairState.PairingURL
 		data.Orca.WebClientURL = pairState.WebClientURL
+		data.Orca.WebClientAvailable = pairState.WebClientAvailable
 		data.Orca.PairingAddress = pairState.TargetAddress
 		data.Orca.PairingError = pairState.Error
 		data.Orca.MobilePairingURL = pairState.MobilePairingURL
@@ -4363,6 +4411,7 @@ func (s *Server) handleWorkspaceStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		data.Orca.Port = s.orcaPortNumber()
+		data.Orca.WebClientAvailable = installer.HasOrcaWebClient(userHome)
 	}
 
 	orcaDom, orcaDomSSL, orcaDomSSLMode, orcaDomCFProf := s.loadOrcaDomainConfig()
@@ -4376,6 +4425,18 @@ func (s *Server) handleWorkspaceStatus(w http.ResponseWriter, r *http.Request) {
 				orcaDomSSLMode = detectedOrcaSite.SSLProvider
 			} else if orcaDomSSL && s.pdnsMgr != nil && s.pdnsMgr.GetMode() == "edge" && detectedOrcaSite.ExposedTo != "" {
 				orcaDomSSLMode = "edge"
+			}
+		}
+	}
+	var cfSum panelCFSummary
+	if s.cfMgr != nil {
+		cfSum = s.detectPortCFSummary(effectiveOrcaDom, detectedOrcaProxy, data.Orca.Port, "")
+		if effectiveOrcaDom == "" && cfSum.Exposure != nil && strings.TrimSpace(cfSum.Exposure.PublicHost) != "" {
+			effectiveOrcaDom = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cfSum.Exposure.PublicHost), "."))
+			orcaDomSSL = true
+			orcaDomSSLMode = "cloudflare"
+			if orcaDomCFProf == "" {
+				orcaDomCFProf = cfSum.Exposure.Profile
 			}
 		}
 	}
@@ -4397,7 +4458,6 @@ func (s *Server) handleWorkspaceStatus(w http.ResponseWriter, r *http.Request) {
 			data.Orca.DomainSSLProvider = orcaDomSSLMode
 		}
 		if s.cfMgr != nil {
-			cfSum := s.detectPortCFSummary(effectiveOrcaDom, detectedOrcaProxy, data.Orca.Port, "")
 			if cfSum.Exposure != nil && (strings.EqualFold(cfSum.Exposure.PublicHost, effectiveOrcaDom) || strings.EqualFold(cfSum.Exposure.LocalDomain, effectiveOrcaDom)) {
 				if data.Orca.DomainSSLProvider == "" && orcaDomSSL {
 					data.Orca.DomainSSLProvider = "cloudflare"
@@ -4409,6 +4469,20 @@ func (s *Server) handleWorkspaceStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		data.Orca.DomainCFProfile = orcaDomCFProf
+
+		if data.Orca.Active {
+			if pairMode == orcaPairingModeDomain {
+				data.Orca.DomainWebClientURL = data.Orca.WebClientURL
+			} else {
+				domCtx, domCancel := context.WithTimeout(r.Context(), 4*time.Second)
+				domState := s.fetchOrcaPairingWithConfig(domCtx, userHome, orcaPairingModeDomain, "", false, "", i18n.FromRequest(r))
+				domCancel()
+				data.Orca.DomainWebClientURL = domState.WebClientURL
+				if domState.WebClientAvailable {
+					data.Orca.WebClientAvailable = true
+				}
+			}
+		}
 	}
 	data.Orca.CommitAI = installer.GetOrcaCommitAISummary(r.Context())
 	if syncStatus, syncErr := installer.GetOrcaCommitAISyncStatus(r.Context()); syncErr == nil && syncStatus != nil && syncStatus.Managed {

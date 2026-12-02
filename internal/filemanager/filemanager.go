@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 	"wdev/internal/config"
 	"wdev/internal/monitor"
+	"wdev/internal/site"
 	"wdev/internal/store"
 )
 
@@ -887,20 +888,7 @@ func (m *Manager) Move(sources []string, destDir string) (int, error) {
 	return moved, nil
 }
 
-func detectWebUIDGID() (int, int, bool) {
-	for _, name := range []string{"www-data", "nginx"} {
-		if u, err := user.Lookup(name); err == nil {
-			uid, errU := strconv.Atoi(u.Uid)
-			gid, errG := strconv.Atoi(u.Gid)
-			if errU == nil && errG == nil {
-				return uid, gid, true
-			}
-		}
-	}
-	return 0, 0, false
-}
-
-// Chmod mengubah izin (permission oktal) dan opsional pemilik web pada satu atau lebih path.
+// Chmod mengubah izin (permission oktal) dan opsional izin tulis grup web/PHP-FPM pada satu atau lebih path.
 func (m *Manager) Chmod(paths []string, modeStr string, recursive bool, webOwner bool) error {
 	if len(paths) == 0 {
 		return fmt.Errorf("tidak ada berkas/folder yang dipilih")
@@ -915,16 +903,16 @@ func (m *Manager) Chmod(paths []string, modeStr string, recursive bool, webOwner
 	}
 	targetMode := os.FileMode(parsed)
 
-	var webUID, webGID int
-	hasWebOwner := false
-	if webOwner && os.Geteuid() == 0 {
-		webUID, webGID, hasWebOwner = detectWebUIDGID()
-	}
-
 	for _, p := range paths {
 		resolved, err := m.ResolvePath(p, true)
 		if err != nil {
 			return err
+		}
+		if webOwner {
+			if err := site.ApplyWebWritableChmod(resolved, targetMode, recursive); err != nil {
+				return fmt.Errorf("gagal mengatur permission '%s': %w", filepath.Base(resolved), err)
+			}
+			continue
 		}
 		if recursive {
 			if err := filepath.WalkDir(resolved, func(sub string, d os.DirEntry, wErr error) error {
@@ -934,22 +922,13 @@ func (m *Manager) Chmod(paths []string, modeStr string, recursive bool, webOwner
 				if d.Type()&os.ModeSymlink != 0 {
 					return nil
 				}
-				if chErr := os.Chmod(sub, targetMode); chErr != nil {
-					return chErr
-				}
-				if hasWebOwner {
-					_ = os.Lchown(sub, webUID, webGID)
-				}
-				return nil
+				return os.Chmod(sub, targetMode)
 			}); err != nil {
 				return fmt.Errorf("gagal mengatur permission '%s': %w", filepath.Base(resolved), err)
 			}
 		} else {
 			if err := os.Chmod(resolved, targetMode); err != nil {
 				return fmt.Errorf("gagal mengatur permission '%s': %w", filepath.Base(resolved), err)
-			}
-			if hasWebOwner {
-				_ = os.Lchown(resolved, webUID, webGID)
 			}
 		}
 	}

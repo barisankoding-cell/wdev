@@ -375,12 +375,20 @@ func isAnyOrcaCmdline(line string) bool {
 		}
 		return true
 	}
+	hasServe := false
+	hasServerCLI := false
 	for _, tok := range fields[1:] {
 		if strings.HasSuffix(tok, "/orcad-server.js") || tok == "orcad-server.js" {
 			return true
 		}
+		if tok == "serve" {
+			hasServe = true
+		}
+		if strings.HasSuffix(tok, "/orcad/out/cli/index.js") || tok == "orcad/out/cli/index.js" {
+			hasServerCLI = true
+		}
 	}
-	return false
+	return hasServe && hasServerCLI
 }
 
 func hasOrcaDesktopProcess(pgrepOutput string) bool {

@@ -158,6 +158,17 @@ export interface SiteAppEnvEntry {
 	value: string;
 }
 
+export interface PHPPermissionReport {
+	domain?: string;
+	project_root: string;
+	public_root?: string;
+	fpm_user: string;
+	fpm_group: string;
+	owner_user?: string;
+	updated_paths?: string[];
+	warnings?: string[];
+}
+
 export interface SiteRecord {
 	domain: string;
 	root_path: string;
@@ -478,6 +489,7 @@ export interface OrcaPairingState {
 	vpn_ip?: string;
 	pairing_url?: string;
 	web_client_url?: string;
+	web_client_available?: boolean;
 	endpoint?: string;
 	error?: string;
 	mobile_pairing_url?: string;
@@ -498,6 +510,8 @@ export interface OrcaInfo {
 	port?: number;
 	pid?: number;
 	web_client_url?: string;
+	web_client_available?: boolean;
+	domain_web_client_url?: string;
 	pairing_url?: string;
 	endpoint?: string;
 	pairing_address_mode?: OrcaPairingAddressMode;
@@ -544,6 +558,10 @@ export interface OrcaDomainStatus {
 	pairing_address_mode: OrcaPairingAddressMode;
 	pairing_url?: string;
 	web_client_url?: string;
+	web_client_available?: boolean;
+	domain_web_client_url?: string;
+	domain_pairing_url?: string;
+	domain_endpoint?: string;
 	endpoint?: string;
 	mobile_pairing_url?: string;
 	pairing_error?: string;
@@ -582,6 +600,10 @@ export interface BindOrcaDomainResponse {
 	dns_warning?: string;
 	pairing_url?: string;
 	web_client_url?: string;
+	web_client_available?: boolean;
+	domain_web_client_url?: string;
+	domain_pairing_url?: string;
+	domain_endpoint?: string;
 	endpoint?: string;
 	mobile_pairing_url?: string;
 	pairing_error?: string;

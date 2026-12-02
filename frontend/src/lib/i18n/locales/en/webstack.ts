@@ -73,6 +73,7 @@ export const webstackEn = {
 		menuStopService: 'Stop Service',
 		menuStartService: 'Start Service',
 		menuEditVhost: 'Edit Virtual Host',
+		menuFixPhpPerms: 'Fix PHP Write Permissions',
 		menuOpenFiles: 'Open File Manager',
 		menuOpenTerminal: 'Open Terminal',
 		menuRenewSsl: 'Renew SSL',
@@ -92,7 +93,8 @@ export const webstackEn = {
 			appActionPrompt: 'Controlling systemd service for {domain} requires administrator (sudo) privileges.',
 			appBuildPrompt: 'Running build & restarting service for {domain} requires administrator (sudo) privileges.',
 			letsEncryptPrompt: "Issuing Let's Encrypt certificate for {domain} requires administrator (sudo) privileges.",
-			deleteSitePrompt: 'Removing Nginx configuration for {domain} requires administrator (sudo) privileges.'
+			deleteSitePrompt: 'Removing Nginx configuration for {domain} requires administrator (sudo) privileges.',
+			fixPermsPrompt: 'Synchronizing PHP-FPM write permissions for {domain} requires administrator (sudo) privileges.'
 		},
 		toast: {
 			loadFailed: 'Failed to load virtual host list',
@@ -121,7 +123,10 @@ export const webstackEn = {
 			deleteFailed: 'Failed to delete virtual host',
 			deleteSimpleTitle: 'Delete Virtual Host',
 			deleteSimpleDesc: 'Delete Nginx configuration and /etc/hosts entry for {domain}? Files and project folder at {path} will not be deleted.',
-			deleteSimpleBtn: 'Delete VHost'
+			deleteSimpleBtn: 'Delete VHost',
+			fixPermsDone: 'PHP write permissions ({identity}) for {domain} are already up to date.',
+			fixPermsUpdated: 'Updated PHP write permissions ({identity}) for {domain} ({count} directories).',
+			fixPermsFailed: 'Failed to synchronize PHP write permissions'
 		},
 		buildTerminalTitle: 'Build {domain} ({runtime})',
 		leTerminalTitle: "SSL Let's Encrypt: {domain}",

@@ -127,6 +127,74 @@ func OrcaPairInfo(ctx context.Context, home string) (pairingURL, webClientURL, e
 	return res.PairingURL, res.WebClientURL, res.Endpoint
 }
 
+func orcaWebClientDirFromAppRoot(appRoot string) string {
+	appRoot = strings.TrimSpace(appRoot)
+	if appRoot == "" {
+		return ""
+	}
+	for _, dir := range []string{
+		filepath.Join(appRoot, "out", "web"),
+		filepath.Join(appRoot, "..", "web"),
+	} {
+		if fileExistsLocal(filepath.Join(dir, "web-index.html")) {
+			return dir
+		}
+	}
+	unpacked := appRoot
+	if strings.HasSuffix(appRoot, ".asar") {
+		unpacked = appRoot + ".unpacked"
+	}
+	for _, dir := range []string{
+		filepath.Join(unpacked, "out", "renderer"),
+		filepath.Join(unpacked, "..", "renderer"),
+	} {
+		if fileExistsLocal(filepath.Join(dir, "web-index.html")) &&
+			fileExistsLocal(filepath.Join(dir, ".orca-web-client-files.json")) {
+			return dir
+		}
+	}
+	return ""
+}
+
+// HasOrcaWebClient melaporkan apakah aset static Browser Web Client Orca tersedia untuk orcad.
+func HasOrcaWebClient(home string) bool {
+	cli := orcaRealCLI(home)
+	if cli == "" {
+		return false
+	}
+	resolvedCLI := cli
+	if sym, err := filepath.EvalSymlinks(cli); err == nil && sym != "" {
+		resolvedCLI = sym
+	}
+	if strings.HasSuffix(strings.ToLower(resolvedCLI), ".appimage") {
+		return true
+	}
+
+	candidates := make([]string, 0, 5)
+	if srv := orcaServerBinaryFn(); srv != "" {
+		resolvedSrv := srv
+		if sym, err := filepath.EvalSymlinks(srv); err == nil && sym != "" {
+			resolvedSrv = sym
+		}
+		srvRoot := filepath.Dir(filepath.Dir(resolvedSrv))
+		if resolvedCLI == resolvedSrv || strings.HasPrefix(resolvedCLI, srvRoot+string(filepath.Separator)) {
+			candidates = append(candidates, srvRoot)
+		}
+	}
+	for cur := filepath.Dir(resolvedCLI); cur != "" && cur != "/" && cur != "."; cur = filepath.Dir(cur) {
+		candidates = append(candidates, cur)
+		if len(candidates) >= 5 {
+			break
+		}
+	}
+	for _, root := range candidates {
+		if orcaWebClientDirFromAppRoot(root) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func orcaEnv(home string) []string {
 	env := os.Environ()
 	if home != "" {
@@ -202,6 +270,9 @@ func setOrcaAutostart(user, home string, enable bool) error {
 }
 
 func orcaServiceActive(ctx context.Context, user, home string) bool {
+	if home == "" || !orcaUserUnitExistsFn(home) {
+		return false
+	}
 	if !hasUserSystemdSocket(userSystemdRuntimeDir(user)) {
 		return false
 	}

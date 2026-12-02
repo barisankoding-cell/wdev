@@ -248,6 +248,9 @@ export const modalsId: WidenStrings<typeof modalsEn> = {
 		wsUrlLabel: 'Endpoint WebSocket (Desktop / Kustom)',
 		webClientPairingLabel: 'URL Web Client Pairing (Browser IDE)',
 		openWebClientBtn: 'Buka Web Client',
+		webClientMissingWarn:
+			'Aset Browser Web Client (out/web) belum terpasang di Orca Headless sehingga domain belum bisa membuka Web Client.',
+		repairWebClientBtn: 'Pasang Web Client',
 		openPairingQrBtn: 'Info & Pairing (QR)',
 		startOrcaBtn: 'Jalankan Orca ADE',
 		startingOrcaToast: 'Layanan Orca ADE berhasil dijalankan.',

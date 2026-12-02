@@ -110,6 +110,9 @@
 						pairing_address: res.target_address,
 						pairing_url: res.pairing_url,
 						web_client_url: res.web_client_url,
+						web_client_available: res.web_client_available,
+						domain_web_client_url:
+							res.mode === 'domain' ? res.web_client_url : workspace.orca.domain_web_client_url,
 						endpoint: res.endpoint || workspace.orca.endpoint,
 						pairing_error: res.error || '',
 						mobile_pairing_url: res.mobile_pairing_url,
@@ -141,8 +144,23 @@
 
 {#if workspace}
 	{@const orca = workspace.orca}
-	{@const fallbackWebUrl = `http://${typeof window !== 'undefined' ? window.location.hostname : 'localhost'}:${orca.port || 6768}`}
-	{@const webUrl = orca.web_client_url || (orca.active && !pairError ? fallbackWebUrl : '')}
+	{@const domainWebCandidate =
+		orca.domain_url
+			? orca.pairing_url
+				? `${orca.domain_url}/web-index.html#pairing=${encodeURIComponent(orca.pairing_url)}`
+				: orca.domain_url
+			: ''}
+	{@const localWebCandidate = `http://${typeof window !== 'undefined' ? window.location.hostname : 'localhost'}:${orca.port || 6768}`}
+	{@const fallbackWebUrl =
+		pairAddressMode === 'domain' || (orca.domain_url && !orca.local_ip)
+			? domainWebCandidate || localWebCandidate
+			: orca.domain_url && !orca.web_client_url
+				? domainWebCandidate
+				: localWebCandidate}
+	{@const webUrl =
+		orca.web_client_url ||
+		(pairAddressMode === 'domain' ? orca.domain_web_client_url || '' : '') ||
+		(orca.active && !pairError && orca.web_client_available !== false ? fallbackWebUrl : '')}
 	{@const mobileUrl = orca.mobile_pairing_url || ''}
 	{@const mobileEndpoint = orca.mobile_endpoint || orca.endpoint || ''}
 
@@ -560,6 +578,31 @@
 								{t('workspace.pairModal.pairingDesc')}
 							</Field.FieldDescription>
 						</Field.Field>
+
+						{#if orca.active && !webUrl && orca.web_client_available === false}
+							<Alert.Root class="border-amber-500/40 bg-amber-500/10 py-2.5">
+								<AlertCircleIcon class="size-4 text-amber-600 dark:text-amber-400" />
+								<Alert.Description class="flex flex-wrap items-center justify-between gap-2 text-xs leading-relaxed">
+									<span>{t('workspace.orca.webClientMissingWarn')}</span>
+									<Button
+										type="button"
+										size="sm"
+										variant="outline"
+										class="h-7 text-xs"
+										onclick={() => {
+											open = false;
+											cp.triggerInstall(
+												(orca.mode || 'headless').toLowerCase() === 'headless'
+													? 'orca-headless'
+													: 'orca-update'
+											);
+										}}
+									>
+										{t('workspace.orca.repairWebClientBtn')}
+									</Button>
+								</Alert.Description>
+							</Alert.Root>
+						{/if}
 					</Tabs.Content>
 				</Tabs.Root>
 

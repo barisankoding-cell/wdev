@@ -47,6 +47,7 @@
 	import RotateCwIcon from '@lucide/svelte/icons/rotate-cw';
 	import SlidersHorizontalIcon from '@lucide/svelte/icons/sliders-horizontal';
 	import SquareIcon from '@lucide/svelte/icons/square';
+	import LockIcon from '@lucide/svelte/icons/lock';
 
 	let sites = $state<SiteRecord[]>([]);
 	let zones = $state<ZoneInfo[]>([]);
@@ -55,6 +56,7 @@
 	let categoryFilter = $state<'all' | 'web' | 'app' | 'proxy'>('all');
 	let siteDeleting = $state<Record<string, boolean>>({});
 	let sslPending = $state<Record<string, boolean>>({});
+	let permPending = $state<Record<string, boolean>>({});
 	let appActionPending = $state<Record<string, boolean>>({});
 	let lastLoadedMode = $state<string | null>(null);
 
@@ -138,6 +140,10 @@
 
 	function isManagedApp(site: SiteRecord): boolean {
 		return site.framework === 'nodejs' || site.framework === 'go' || site.framework === 'rust';
+	}
+
+	function isPhpSite(site: SiteRecord): boolean {
+		return !isManagedApp(site) && site.framework !== 'proxy' && site.framework !== 'static';
 	}
 
 	function frameworkBadgeLabel(fw?: string): string {
@@ -320,6 +326,37 @@
 			const next = { ...appActionPending };
 			delete next[site.domain];
 			appActionPending = next;
+		}
+	}
+
+	async function fixPhpPermissions(site: SiteRecord) {
+		permPending = { ...permPending, [site.domain]: true };
+		try {
+			const res = await cp.runWithSudoRetry(
+				t('webstack.page.sudo.fixPermsPrompt', { domain: site.domain }),
+				(sudoPass) => api.fixSitePerms(site.domain, sudoPass)
+			);
+			if (!res) return;
+			const rep = res.results?.[0];
+			const identity = rep ? `${rep.fpm_user}:${rep.fpm_group}` : 'php-fpm';
+			const updatedCount = rep?.updated_paths?.length ?? 0;
+			if (updatedCount > 0) {
+				toast.success(
+					t('webstack.page.toast.fixPermsUpdated', {
+						domain: site.domain,
+						identity,
+						count: updatedCount
+					})
+				);
+			} else {
+				toast.success(t('webstack.page.toast.fixPermsDone', { domain: site.domain, identity }));
+			}
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : t('webstack.page.toast.fixPermsFailed'));
+		} finally {
+			const next = { ...permPending };
+			delete next[site.domain];
+			permPending = next;
 		}
 	}
 
@@ -852,6 +889,7 @@
 								<Table.Cell data-label={t('webstack.page.dataActions')} class="w-[1%] whitespace-nowrap text-right">
 									{@const busySite =
 										Boolean(sslPending[site.domain]) ||
+										Boolean(permPending[site.domain]) ||
 										Boolean(siteDeleting[site.domain]) ||
 										Boolean(appActionPending[site.domain])}
 									{@const appRunning = site.app_status?.active_state === 'active'}
@@ -871,7 +909,7 @@
 										<DropdownMenu.Trigger>
 											{#snippet child({ props })}
 												<Button variant="outline" size="xs" disabled={busySite} {...props}>
-													{#if sslPending[site.domain]}
+													{#if sslPending[site.domain] || permPending[site.domain]}
 														<Spinner data-icon="inline-start" />
 														{t('webstack.page.busyProcessing')}
 													{:else if siteDeleting[site.domain]}
@@ -933,6 +971,12 @@
 													<PencilIcon />
 													<span>{t('webstack.page.menuEditVhost')}</span>
 												</DropdownMenu.Item>
+												{#if isPhpSite(site) && !cp.isWinDev}
+													<DropdownMenu.Item disabled={busySite} onclick={() => fixPhpPermissions(site)}>
+														<LockIcon />
+														<span>{t('webstack.page.menuFixPhpPerms')}</span>
+													</DropdownMenu.Item>
+												{/if}
 												{#if rootDir}
 													<DropdownMenu.Item>
 														{#snippet child({ props })}

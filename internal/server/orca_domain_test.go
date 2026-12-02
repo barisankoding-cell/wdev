@@ -327,8 +327,15 @@ func TestOrcaDomainCloudflareDetectionBindAndPairing(t *testing.T) {
 	if recDetManual.Code != http.StatusOK || !strings.Contains(recDetManual.Body.String(), `"public_host":"orca.example.com"`) {
 		t.Fatalf("expected detected_cf_exposure for port 6768 route, got %d: %s", recDetManual.Code, recDetManual.Body.String())
 	}
+	var detManualMap map[string]any
+	if err := json.Unmarshal(recDetManual.Body.Bytes(), &detManualMap); err != nil {
+		t.Fatalf("unmarshal detManualMap: %v", err)
+	}
+	if detManualMap["domain_web_client_url"] != "https://orca.example.com/web-index.html#pairing=test" || detManualMap["web_client_available"] != true {
+		t.Fatalf("expected domain_web_client_url and web_client_available=true on detected CF route, got: %#v", detManualMap)
+	}
 
-	reqBindExt := httptest.NewRequest(http.MethodPost, "/api/workspace/orca-domain", strings.NewReader(`{"domain":"orca.example.com","ssl_mode":"external","cf_profile":"kantor"}`))
+	reqBindExt := httptest.NewRequest(http.MethodPost, "/api/workspace/orca-domain", strings.NewReader(`{"domain":"orca.example.com","ssl_mode":"external","cf_profile":"kantor","use_for_pairing":false}`))
 	reqBindExt.Host = "127.0.0.1:3200"
 	reqBindExt.Header.Set("Origin", "http://127.0.0.1:3200")
 	reqBindExt.AddCookie(sessCookie)
@@ -336,6 +343,19 @@ func TestOrcaDomainCloudflareDetectionBindAndPairing(t *testing.T) {
 	handler.ServeHTTP(recBindExt, reqBindExt)
 	if recBindExt.Code != http.StatusOK || !strings.Contains(recBindExt.Body.String(), `"ssl_provider":"cloudflare"`) {
 		t.Fatalf("POST bind detected external = %d: %s", recBindExt.Code, recBindExt.Body.String())
+	}
+
+	reqGetAfterNoPair := httptest.NewRequest(http.MethodGet, "/api/workspace/orca-domain", nil)
+	reqGetAfterNoPair.Host = "127.0.0.1:3200"
+	reqGetAfterNoPair.AddCookie(sessCookie)
+	recGetAfterNoPair := httptest.NewRecorder()
+	handler.ServeHTTP(recGetAfterNoPair, reqGetAfterNoPair)
+	var afterNoPair map[string]any
+	if err := json.Unmarshal(recGetAfterNoPair.Body.Bytes(), &afterNoPair); err != nil {
+		t.Fatalf("unmarshal afterNoPair: %v", err)
+	}
+	if afterNoPair["pairing_address_mode"] != "auto" || afterNoPair["domain_web_client_url"] != "https://orca.example.com/web-index.html#pairing=test" {
+		t.Fatalf("expected pairing_address_mode=auto with domain_web_client_url still resolved for CF domain, got: %#v", afterNoPair)
 	}
 
 	reqUnexposeCF := httptest.NewRequest(http.MethodPost, "/api/cloudflare/unexpose", strings.NewReader(`{"local_domain":"orca.example.com","profile":"kantor"}`))

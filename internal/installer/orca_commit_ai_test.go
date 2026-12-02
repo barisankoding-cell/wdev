@@ -592,3 +592,14 @@ func TestOrcaCommitAIAgentArgsAndValidation(t *testing.T) {
 		t.Fatalf("expected cleared AgentArgs and ThinkingLevel, got args=%q thinking=%q", cleared.AgentArgs, cleared.ThinkingLevel)
 	}
 }
+
+func TestIsAnyOrcaCmdlineSupportsOrcaServerIndexJS(t *testing.T) {
+	serverLine := "1234 /usr/local/lib/orca-server/orca-server-1.4.286-linux-x64/runtimes/node-abc/bin/node /usr/local/lib/orca-server/orca-server-1.4.286-linux-x64/orcad/out/cli/index.js serve"
+	if !isAnyOrcaCmdline(serverLine) {
+		t.Fatalf("expected orca-server serve cmdline recognized: %s", serverLine)
+	}
+	daemonLine := "7328 /home/rhee/.cache/orca/appimage/node /home/rhee/.cache/orca/appimage/resources/app.asar.unpacked/out/main/daemon-entry.js --socket /home/rhee/.config/orca/daemon/daemon-v65.sock"
+	if isAnyOrcaCmdline(daemonLine) {
+		t.Fatalf("did not expect terminal daemon-entry.js recognized as orca serve: %s", daemonLine)
+	}
+}
