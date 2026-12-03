@@ -1,5 +1,16 @@
 # Changelog
 
+## [v2.17.0] - 2026-12-03
+
+### 🚀 Fitur Baru
+- feat(installer): perkuat instalasi dan trust mkcert (5511846)
+- feat(switcher): tambah sdkmanager di multi runtime dengan dukungan API 36 (062f4f1)
+- feat(site): perbaiki izin tulis PHP-FPM dan web client Orca (be6e986)
+- feat: tambahkan domain Orca ADE lewat Cloudflare Tunnel & HTTPS (9fd4373)
+
+### 🔧 Pemeliharaan & Tooling
+- test(installer): sesuaikan permission direktori SDK (3f9777b)
+
 ## [v2.16.1] - 2026-12-01
 
 - Pembaruan rutin dan perbaikan sistem.
