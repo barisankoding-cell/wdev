@@ -992,7 +992,14 @@ func (m *Manager) issueLocalMailSSLVhost(domain string) (bool, error) {
 	issued := false
 	if mkcertBin, err := exec.LookPath("mkcert"); err == nil {
 		args := append([]string{"-cert-file", tmpCert, "-key-file", tmpKey, "--"}, hosts...)
-		if exec.Command(mkcertBin, args...).Run() == nil {
+		cmd := exec.Command(mkcertBin, args...)
+		if os.Getenv("CAROOT") == "" {
+			if f, openErr := os.Open("/etc/ssl/local-certs/ca/rootCA-key.pem"); openErr == nil {
+				_ = f.Close()
+				cmd.Env = append(os.Environ(), "CAROOT=/etc/ssl/local-certs/ca")
+			}
+		}
+		if cmd.Run() == nil {
 			issued = true
 		}
 	}

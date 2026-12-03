@@ -112,8 +112,20 @@ func needsSudo(name string, args ...string) bool {
 		return true
 	}
 	switch base {
-	case "apt-get", "apt", "apt-cache", "dpkg", "dnf", "yum", "rpm", "pacman", "zypper", "systemctl", "nginx", "ufw", "firewall-cmd", "netfilter-persistent", "update-alternatives", "alternatives", "postgresql-setup", "pg_createcluster", "pg_dropcluster", "pg_ctlcluster", "restorecon", "systemd-tmpfiles", "ldconfig", "useradd", "usermod", "certbot", "runuser", "su", "rustup", "rustup-init", "sdkmanager":
+	case "apt-get", "apt", "apt-cache", "dpkg", "dnf", "yum", "rpm", "pacman", "zypper", "systemctl", "nginx", "ufw", "firewall-cmd", "netfilter-persistent", "update-alternatives", "alternatives", "postgresql-setup", "pg_createcluster", "pg_dropcluster", "pg_ctlcluster", "restorecon", "systemd-tmpfiles", "ldconfig", "useradd", "usermod", "certbot", "runuser", "su", "rustup", "rustup-init", "sdkmanager", "update-ca-certificates", "update-ca-trust":
 		return true
+	case "trust":
+		for _, arg := range args {
+			if arg == "extract-compat" || arg == "anchor" {
+				return true
+			}
+		}
+	case "certutil":
+		for _, arg := range args {
+			if strings.Contains(arg, "/etc/pki/nssdb") {
+				return true
+			}
+		}
 	case "git":
 		for _, arg := range args {
 			if arg == "--system" || strings.HasPrefix(arg, "/usr/local") || strings.Contains(arg, "=/usr/local") {
@@ -215,29 +227,43 @@ func (inst *Installer) RunCmd(ctx context.Context, cb LogCallback, name string, 
 }
 
 func (inst *Installer) runCmd(ctx context.Context, cb LogCallback, name string, args ...string) error {
-	return inst.runCmdStdin(ctx, cb, "", name, args...)
+	return inst.runCmdExec(ctx, cb, "", nil, name, args...)
+}
+
+func (inst *Installer) runCmdWithEnv(ctx context.Context, cb LogCallback, extraEnv [][2]string, name string, args ...string) error {
+	return inst.runCmdExec(ctx, cb, "", extraEnv, name, args...)
+}
+
+func (inst *Installer) runCmdStdin(ctx context.Context, cb LogCallback, stdinData, name string, args ...string) error {
+	return inst.runCmdExec(ctx, cb, stdinData, nil, name, args...)
 }
 
 // sudoCommandSpec membungkus perintah toolchain dengan `env` saat dijalankan
 // melalui sudo agar env_reset tidak membuang variabel lokasi kanonik wdev.
 func sudoCommandSpec(name string, args []string) (string, []string) {
+	return sudoCommandSpecWithEnv(name, args, nil)
+}
+
+func sudoCommandSpecWithEnv(name string, args []string, extraEnv [][2]string) (string, []string) {
+	effName := name
+	effArgs := args
 	base := filepath.Base(name)
 	switch base {
 	case "rustup", "rustup-init":
 		wrapped := make([]string, 0, 3+len(args))
 		wrapped = append(wrapped, "CARGO_HOME=/usr/local/cargo", "RUSTUP_HOME=/usr/local/rustup", name)
 		wrapped = append(wrapped, args...)
-		return "env", wrapped
+		effName, effArgs = "env", wrapped
 	case "mkcert":
 		wrapped := make([]string, 0, 2+len(args))
 		wrapped = append(wrapped, "CAROOT=/etc/ssl/local-certs/ca", name)
 		wrapped = append(wrapped, args...)
-		return "env", wrapped
+		effName, effArgs = "env", wrapped
 	case "flutter":
 		wrapped := make([]string, 0, 3+len(args))
 		wrapped = append(wrapped, "FLUTTER_ROOT=/usr/local/flutter", "CI=true", name)
 		wrapped = append(wrapped, args...)
-		return "env", wrapped
+		effName, effArgs = "env", wrapped
 	case "sdkmanager", "avdmanager":
 		wrapped := make([]string, 0, 5+len(args))
 		wrapped = append(wrapped, "ANDROID_HOME=/usr/local/android-sdk", "ANDROID_SDK_ROOT=/usr/local/android-sdk")
@@ -246,9 +272,28 @@ func sudoCommandSpec(name string, args []string) (string, []string) {
 		}
 		wrapped = append(wrapped, name)
 		wrapped = append(wrapped, args...)
-		return "env", wrapped
+		effName, effArgs = "env", wrapped
 	}
-	return name, args
+
+	if len(extraEnv) == 0 {
+		return effName, effArgs
+	}
+	envPairs := make([]string, 0, len(extraEnv)+len(effArgs)+1)
+	for _, kv := range extraEnv {
+		if kv[0] != "" {
+			envPairs = append(envPairs, kv[0]+"="+kv[1])
+		}
+	}
+	if len(envPairs) == 0 {
+		return effName, effArgs
+	}
+	if effName == "env" {
+		envPairs = append(envPairs, effArgs...)
+		return "env", envPairs
+	}
+	envPairs = append(envPairs, effName)
+	envPairs = append(envPairs, effArgs...)
+	return "env", envPairs
 }
 
 // withEnvOverrides menyetel atau menimpa variabel environment tanpa duplikasi kunci.
@@ -280,8 +325,8 @@ func withEnvOverrides(base []string, overrides [][2]string) []string {
 	return out
 }
 
-// runCmdStdin menjalankan perintah dengan stdin opsional (tanpa shell).
-func (inst *Installer) runCmdStdin(ctx context.Context, cb LogCallback, stdinData, name string, args ...string) error {
+// runCmdExec menjalankan perintah dengan stdin dan override env opsional (tanpa shell).
+func (inst *Installer) runCmdExec(ctx context.Context, cb LogCallback, stdinData string, extraEnv [][2]string, name string, args ...string) error {
 	useSudo := needsSudo(name, args...)
 	cmdStr := fmt.Sprintf("%s %s", name, strings.Join(args, " "))
 	if useSudo {
@@ -293,7 +338,7 @@ func (inst *Installer) runCmdStdin(ctx context.Context, cb LogCallback, stdinDat
 	var stdinPipe io.WriteCloser
 
 	if useSudo {
-		effName, effArgs := sudoCommandSpec(name, args)
+		effName, effArgs := sudoCommandSpecWithEnv(name, args, extraEnv)
 		sudoPass := inst.GetSudoPassword()
 		if sudoPass != "" {
 			sudoArgs := append([]string{"-S", "-p", "", effName}, effArgs...)
@@ -319,7 +364,7 @@ func (inst *Installer) runCmdStdin(ctx context.Context, cb LogCallback, stdinDat
 		cmd.Dir = "/"
 	}
 
-	cmd.Env = withEnvOverrides(os.Environ(), [][2]string{
+	envOverrides := [][2]string{
 		{"DEBIAN_FRONTEND", "noninteractive"},
 		{"COMPOSER_ALLOW_SUPERUSER", "1"},
 		{"COMPOSER_NO_INTERACTION", "1"},
@@ -329,7 +374,9 @@ func (inst *Installer) runCmdStdin(ctx context.Context, cb LogCallback, stdinDat
 		{"CAROOT", "/etc/ssl/local-certs/ca"},
 		{"FLUTTER_ROOT", "/usr/local/flutter"},
 		{"CI", "true"},
-	})
+	}
+	envOverrides = append(envOverrides, extraEnv...)
+	cmd.Env = withEnvOverrides(os.Environ(), envOverrides)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -394,7 +441,7 @@ func (inst *Installer) InstallBase(ctx context.Context, cb LogCallback) error {
 		pkgs := []string{
 			"install", "-y", "build-essential", "curl", "wget", "git", "jq", "unzip",
 			"tar", "xz-utils", "pkg-config", "libssl-dev", "cmake", "clang",
-			"ca-certificates", "gnupg",
+			"ca-certificates", "gnupg", "libnss3-tools",
 		}
 		err = inst.runCmd(ctx, cb, "apt-get", pkgs...)
 	} else {
@@ -1317,50 +1364,7 @@ func (inst *Installer) InstallComposer(ctx context.Context, cb LogCallback) erro
 	return nil
 }
 
-// 13. Local SSL (mkcert)
-func (inst *Installer) InstallMkcert(ctx context.Context, cb LogCallback) error {
-	cb("--- [13] Memasang Local SSL (mkcert) ---")
-	const mkcertVer = "1.4.4"
-	arch := runtime.GOARCH
-	dst := "/usr/local/bin/mkcert"
-
-	alreadyLatest := false
-	if out, err := exec.CommandContext(ctx, dst, "-version").CombinedOutput(); err == nil {
-		if strings.Contains(string(out), mkcertVer) {
-			alreadyLatest = true
-		}
-	}
-
-	if alreadyLatest {
-		cb(fmt.Sprintf("mkcert v%s sudah terpasang di %s, melewati unduhan.", mkcertVer, dst))
-	} else {
-		url := fmt.Sprintf("https://github.com/FiloSottile/mkcert/releases/download/v%s/mkcert-v%s-linux-%s", mkcertVer, mkcertVer, arch)
-		tmpDir, err := os.MkdirTemp("", "wdev-mkcert-*")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(tmpDir)
-		tmpFile := filepath.Join(tmpDir, "mkcert.tmp")
-
-		if err := downloadFile(url, tmpFile); err != nil {
-			return err
-		}
-
-		_ = inst.runCmd(ctx, cb, "rm", "-f", dst)
-		_ = inst.runCmd(ctx, cb, "cp", tmpFile, dst)
-		_ = inst.runCmd(ctx, cb, "chmod", "+x", dst)
-	}
-
-	inst.removeDistroPackagesIfInstalled(ctx, cb, "mkcert")
-
-	_ = inst.runCmd(ctx, cb, "mkdir", "-p", "/etc/ssl/local-certs/ca")
-	_ = inst.runCmd(ctx, cb, "chmod", "755", "/etc/ssl/local-certs", "/etc/ssl/local-certs/ca")
-	_ = inst.runCmd(ctx, cb, dst, "-install")
-	inst.ensureWdevProfileEnv(ctx, cb)
-
-	cb("✓ mkcert berhasil dipasang dan root CA lokal diinisialisasi.")
-	return nil
-}
+// 13. Local SSL (mkcert) -> diimplementasikan di internal/installer/mkcert.go
 
 // Full PHP Stack
 func (inst *Installer) InstallPhpStack(ctx context.Context, cb LogCallback) error {
@@ -2489,6 +2493,8 @@ func (inst *Installer) RunSelfCheck(ctx context.Context, cb LogCallback) error {
 			}
 		}
 	}
+
+	inst.selfCheckMkcert(ctx, cb)
 
 	cb("\n✓ Self-check selesai.")
 	return nil

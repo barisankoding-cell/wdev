@@ -343,6 +343,9 @@ func (inst *Installer) AuditToolchain(ctx context.Context, cb LogCallback) []Fin
 		})
 	}
 
+	// Kelengkapan certutil, Root CA, & NSS browser untuk mkcert.
+	findings = append(findings, inst.auditMkcertSetup(ctx)...)
+
 	if len(findings) == 0 {
 		findings = append(findings, Finding{
 			Severity: SeverityOK,
@@ -491,6 +494,7 @@ func (inst *Installer) RepairToolchain(ctx context.Context, cb LogCallback, find
 
 	removedPkgs := map[string]bool{}
 	removedPaths := map[string]bool{}
+	repairedMkcert := false
 	for _, f := range findings {
 		switch f.Kind {
 		case "distro-pkg":
@@ -500,6 +504,14 @@ func (inst *Installer) RepairToolchain(ctx context.Context, cb LogCallback, find
 			removedPkgs[f.Tool] = true
 			cb("Menghapus paket distro duplikat: " + f.Tool)
 			inst.removeDistroPackagesIfInstalled(ctx, cb, f.Tool)
+		case "mkcert-certutil", "mkcert-trust":
+			if repairedMkcert {
+				continue
+			}
+			repairedMkcert = true
+			if err := inst.EnsureMkcertTrust(ctx, cb); err != nil {
+				cb(fmt.Sprintf("[WARN] Gagal menyelaraskan trust SSL lokal (mkcert): %v", err))
+			}
 		case "service-env":
 			if err := inst.EnsureWdevServiceUnit(ctx, cb); err != nil {
 				cb(fmt.Sprintf("[WARN] Gagal menyelaraskan unit wdev.service: %v", err))

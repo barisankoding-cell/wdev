@@ -999,6 +999,12 @@ func (m *Manager) generateSSL(domain, certFile, keyFile string) error {
 	// Try mkcert first
 	if _, err := exec.LookPath("mkcert"); err == nil {
 		cmd := exec.Command("mkcert", "-cert-file", tmpCert, "-key-file", tmpKey, "--", domain)
+		if os.Getenv("CAROOT") == "" {
+			if f, openErr := os.Open("/etc/ssl/local-certs/ca/rootCA-key.pem"); openErr == nil {
+				_ = f.Close()
+				cmd.Env = append(os.Environ(), "CAROOT=/etc/ssl/local-certs/ca")
+			}
+		}
 		if err := cmd.Run(); err == nil {
 			generated = true
 		}
