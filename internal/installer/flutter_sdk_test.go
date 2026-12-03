@@ -90,7 +90,8 @@ func TestStaleFlutterTempFiles(t *testing.T) {
 }
 
 func TestInspectSDKDirStateAndFinding(t *testing.T) {
-	flutterDir := t.TempDir()
+	// t.TempDir() dibuat dengan mode 0700, sedangkan direktori SDK bersama harus 0755 (a+rX).
+	flutterDir := filepath.Join(t.TempDir(), "flutter")
 	cacheDir := filepath.Join(flutterDir, "bin", "cache")
 	gitObjDir := filepath.Join(flutterDir, ".git", "objects", "ab")
 	dartToolDir := filepath.Join(flutterDir, "packages", "flutter_tools", ".dart_tool")
@@ -98,6 +99,9 @@ func TestInspectSDKDirStateAndFinding(t *testing.T) {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.Chmod(flutterDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
 
 	// Objek Git 0444 adalah normal dan tidak boleh memicu BadPerm.
