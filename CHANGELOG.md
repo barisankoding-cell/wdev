@@ -1,5 +1,14 @@
 # Changelog
 
+## [v2.18.0] - 2026-12-05
+
+### 🚀 Fitur Baru
+- feat(dashboard): tambahkan pemilih versi target layanan (17ebc6c)
+- feat: pasang dan kelola pnpm otomatis di Linux dan Windows (8674242)
+- feat(windows): perkuat managed app dan sinkronisasi hosts/SSL (5ae6de9)
+- feat(android): tambah switcher dan deteksi versi Android SDK (c7a21a1)
+- feat(windev): tambah dukungan instalasi Git (MinGit) di Windows (ca3b814)
+
 ## [v2.17.0] - 2026-12-03
 
 ### 🚀 Fitur Baru
