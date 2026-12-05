@@ -61,6 +61,7 @@ type winManagedTool struct {
 var winManagedTools = []winManagedTool{
 	{Name: "go", Exes: []string{"go.exe", "gofmt.exe"}, WingetIDs: []string{"Golang.Go"}},
 	{Name: "node", Exes: []string{"node.exe", "npm.cmd", "npx.cmd", "corepack.cmd"}, WingetIDs: []string{"OpenJS.NodeJS", "OpenJS.NodeJS.LTS"}},
+	{Name: "pnpm", Exes: []string{"pnpm.cmd", "pnpm.exe", "pnpx.cmd"}},
 	{Name: "php", Exes: []string{"php.exe", "php-cgi.exe", "composer.bat", "composer.phar"}, WingetIDs: []string{"PHP.PHP"}},
 	{Name: "python", Exes: []string{"python.exe", "python3.exe", "pip.exe", "pip3.exe"}, WingetIDs: []string{"Python.Python.3.15", "Python.Python.3.14", "Python.Python.3.13", "Python.Python.3.12", "Python.Python.3.11", "Python.Python.3.10", "Python.Python.3.9"}},
 	{Name: "rust", Exes: []string{"rustc.exe", "cargo.exe", "rustup.exe"}, WingetIDs: []string{"Rustlang.Rustup", "Rustlang.Rust.MSVC", "Rustlang.Rust.GNU"}},
@@ -262,6 +263,10 @@ func foreignCandidateSDKDirs(home string) []struct {
 		if fileExists(filepath.Join(bunHome, "bin", "bun.exe")) || fileExists(filepath.Join(bunHome, "bun.exe")) {
 			add("bun", bunHome)
 		}
+		pnpmHomeUser := filepath.Join(home, ".local", "share", "pnpm")
+		if fileExists(filepath.Join(pnpmHomeUser, "pnpm.exe")) || fileExists(filepath.Join(pnpmHomeUser, "pnpm.cmd")) {
+			add("pnpm", pnpmHomeUser)
+		}
 		for _, scoopTool := range []string{"go", "nodejs", "nodejs-lts", "php", "python", "openjdk", "temurin-jdk", "rustup", "nasm", "flutter", "bun", "mkcert", "cloudflared", "postgresql", "redis"} {
 			add(scoopTool, filepath.Join(home, "scoop", "apps", scoopTool))
 		}
@@ -276,6 +281,10 @@ func foreignCandidateSDKDirs(home string) []struct {
 		add("nasm", filepath.Join(localAppData, "bin", "NASM"))
 		add("node", filepath.Join(localAppData, "Programs", "nodejs"))
 		add("node", filepath.Join(localAppData, "fnm_multishells"))
+		pnpmLocal := filepath.Join(localAppData, "pnpm")
+		if fileExists(filepath.Join(pnpmLocal, "pnpm.exe")) || fileExists(filepath.Join(pnpmLocal, "pnpm.cmd")) {
+			add("pnpm", pnpmLocal)
+		}
 		add("go", filepath.Join(localAppData, "Programs", "Go"))
 		add("python", filepath.Join(localAppData, "Programs", "Python"))
 	}

@@ -57,6 +57,8 @@ var managedTools = []managedTool{
 	{Name: "npm", Canonical: []string{"/usr/local/lib/nodejs/"}, DistroPkgs: []string{"nodejs", "nodejs-npm", "npm"}},
 	{Name: "npx", Canonical: []string{"/usr/local/lib/nodejs/"}},
 	{Name: "corepack", Canonical: []string{"/usr/local/lib/nodejs/"}},
+	{Name: "pnpm", Canonical: []string{"/usr/local/lib/nodejs/"}},
+	{Name: "pnpx", Canonical: []string{"/usr/local/lib/nodejs/"}},
 	{Name: "go", Canonical: []string{"/usr/local/go/"}, DistroPkgs: []string{"golang", "golang-go", "golang-bin"}},
 	{Name: "gofmt", Canonical: []string{"/usr/local/go/"}, DistroPkgs: []string{"golang", "golang-go", "golang-bin"}},
 	{Name: "rustc", Canonical: []string{"/usr/local/cargo/"}, DistroPkgs: []string{"rustc", "cargo", "rust"}},

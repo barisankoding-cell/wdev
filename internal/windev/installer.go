@@ -439,7 +439,7 @@ func (e *Engine) GetToolchainStatuses(forceRefresh bool) []ToolchainStatus {
 	items := []ToolchainStatus{
 		{ID: "git", Name: "Git (MinGit)", Category: "vcs", Description: "Version control Git & credential helper", Installed: gitVer != "", InstalledVersion: gitVer, ExtraInfo: gitExtra, LatestVersion: latest["git"], HasUpdate: hasNewerVersion(gitVer, latest["git"]), InstallComponent: "git"},
 		{ID: "go", Name: "Go (Golang)", Category: "language", Description: "Compiler & toolchain Go", Installed: goVer != "", InstalledVersion: goVer, LatestVersion: goLatest, HasUpdate: hasNewerVersion(goVer, goLatest), InstallComponent: "go", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("go"), goDefaults...)},
-		{ID: "node", Name: "Node.js", Category: "runtime", Description: "Runtime JavaScript & npm/corepack", Installed: nodeVer != "", InstalledVersion: nodeVer, LatestVersion: nodeLatest, HasUpdate: hasNewerVersion(nodeVer, nodeLatest), InstallComponent: "node", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("node"), nodeDefaults...)},
+		{ID: "node", Name: "Node.js", Category: "runtime", Description: "Runtime JavaScript & npm/pnpm/corepack", Installed: nodeVer != "", InstalledVersion: nodeVer, LatestVersion: nodeLatest, HasUpdate: hasNewerVersion(nodeVer, nodeLatest), InstallComponent: "node", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("node"), nodeDefaults...)},
 		{ID: "php", Name: "PHP + FastCGI", Category: "runtime", Description: "PHP NTS Windows + php-cgi.exe", Installed: phpVer != "", InstalledVersion: phpVer, LatestVersion: phpLatest, HasUpdate: hasNewerVersion(phpVer, phpLatest), InstallComponent: "php", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("php"), defaultPHPVersions...)},
 		{ID: "python", Name: "Python", Category: "language", Description: "Interpreter & runtime Python (pip & venv)", Installed: pyVer != "", InstalledVersion: pyVer, LatestVersion: pyLatest, HasUpdate: hasNewerVersion(pyVer, pyLatest), InstallComponent: "python", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("python"), pyDefaults...)},
 		{ID: "composer", Name: "Composer", Category: "package", Description: "Dependency manager PHP", Installed: composerVer != "", InstalledVersion: composerVer, InstallComponent: "composer"},
@@ -713,8 +713,129 @@ func (e *Engine) installNode(ctx context.Context, cb LogCallback, ver string) er
 	if err := CreateJunction(filepath.Join(e.paths.ToolsDir, "node", "current"), dst); err != nil {
 		return err
 	}
+	if err := e.ensurePnpmInstalled(ctx, cb, dst); err != nil {
+		return err
+	}
 	e.syncUserEnv()
-	cb("✓ Node.js v" + ver + " berhasil dipasang & diaktifkan")
+	cb("✓ Node.js v" + ver + " & pnpm berhasil dipasang & diaktifkan")
+	return nil
+}
+
+var installPnpmWithNpmFn = defaultInstallPnpmWithNpm
+
+func (e *Engine) ensurePnpmInstalled(ctx context.Context, cb LogCallback, nodeDir string) error {
+	if cb == nil {
+		cb = func(string) {}
+	}
+	if strings.TrimSpace(nodeDir) == "" {
+		nodeDir = filepath.Join(e.paths.ToolsDir, "node", "current")
+	}
+	pnpmDir := filepath.Join(e.paths.ToolsDir, "pnpm")
+	if err := os.MkdirAll(pnpmDir, 0755); err != nil {
+		return fmt.Errorf("gagal membuat direktori pnpm: %w", err)
+	}
+	cb("==> Memasang pnpm ke " + pnpmDir + "...")
+
+	alreadyInstalled := fileExists(filepath.Join(pnpmDir, "pnpm.cmd"))
+	if err := installPnpmWithNpmFn(ctx, cb, e.paths, nodeDir, pnpmDir); err != nil {
+		if !alreadyInstalled {
+			return fmt.Errorf("gagal memasang pnpm: %w", err)
+		}
+		cb(fmt.Sprintf("[WARN] Gagal memperbarui pnpm (%v), mempertahankan instalasi pnpm yang ada.", err))
+	}
+
+	if err := ensureWindowsPnpmShims(e.paths, pnpmDir); err != nil {
+		return fmt.Errorf("gagal membuat shim pnpm di %s: %w", e.paths.BinDir, err)
+	}
+
+	if pnpmBin := e.paths.FindTool("pnpm"); pnpmBin != "" {
+		if verOut, vErr := e.runCanonicalCmd(pnpmBin, "-v"); vErr == nil && verOut != "" {
+			cb("✓ pnpm v" + strings.TrimPrefix(strings.TrimSpace(verOut), "v") + " siap digunakan")
+			return nil
+		}
+	}
+	cb("✓ pnpm berhasil dipasang di " + pnpmDir)
+	return nil
+}
+
+func defaultInstallPnpmWithNpm(ctx context.Context, cb LogCallback, paths *Paths, nodeDir, pnpmDir string) error {
+	nodeExe := filepath.Join(nodeDir, "node.exe")
+	if !fileExists(nodeExe) {
+		nodeExe = paths.FindTool("node")
+	}
+	if !fileExists(nodeExe) {
+		return fmt.Errorf("node.exe tidak ditemukan")
+	}
+
+	cacheDir, _ := os.MkdirTemp("", "wdev-npm-cache-*")
+	if cacheDir != "" {
+		defer os.RemoveAll(cacheDir)
+	}
+
+	npmArgs := []string{"install", "-g", "pnpm", "--prefix", pnpmDir, "--no-audit", "--no-fund", "--loglevel=error"}
+	npmCli := filepath.Join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js")
+	var cmd *exec.Cmd
+	if fileExists(npmCli) {
+		cmd = exec.CommandContext(ctx, nodeExe, append([]string{npmCli}, npmArgs...)...)
+	} else if npmCmd := filepath.Join(nodeDir, "npm.cmd"); fileExists(npmCmd) {
+		cmd = exec.CommandContext(ctx, "cmd.exe", append([]string{"/C", npmCmd}, npmArgs...)...)
+	} else {
+		return fmt.Errorf("npm tidak ditemukan di %s", nodeDir)
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+
+	overrides := canonicalProcessEnvMap(paths)
+	overrides["PNPM_HOME"] = pnpmDir
+	overrides["npm_config_prefix"] = pnpmDir
+	overrides["npm_config_update_notifier"] = "false"
+	if cacheDir != "" {
+		overrides["npm_config_cache"] = cacheDir
+	}
+	pathList := []string{nodeDir, pnpmDir, paths.BinDir}
+	if curPath := strings.TrimSpace(os.Getenv("PATH")); curPath != "" {
+		pathList = append(pathList, curPath)
+	}
+	if merged := mergeProcessPath(paths, strings.Join(pathList, string(os.PathListSeparator))); merged != "" {
+		overrides["PATH"] = merged
+	}
+	cmd.Env = withEnvOverrides(os.Environ(), overrides)
+
+	out, err := cmd.CombinedOutput()
+	for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			cb("  " + trimmed)
+		}
+	}
+	return err
+}
+
+func ensureWindowsPnpmShims(paths *Paths, pnpmDir string) error {
+	if paths == nil || paths.BinDir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(paths.BinDir, 0755); err != nil {
+		return err
+	}
+	nodeCurrentDir := filepath.Join(paths.ToolsDir, "node", "current")
+	for _, tool := range []string{"pnpm", "pnpx"} {
+		targetCmd := filepath.Join(pnpmDir, tool+".cmd")
+		if fileExists(targetCmd) {
+			cmdShimPath := filepath.Join(paths.BinDir, tool+".cmd")
+			cmdBody := fmt.Sprintf("@echo off\r\nsetlocal\r\nif exist \"%s\\node.exe\" set \"PATH=%s;%%PATH%%\"\r\ncall \"%s\" %%*\r\nexit /b %%errorlevel%%\r\n",
+				nodeCurrentDir, nodeCurrentDir, targetCmd)
+			if err := os.WriteFile(cmdShimPath, []byte(cmdBody), 0644); err != nil {
+				return err
+			}
+		}
+		targetSh := filepath.Join(pnpmDir, tool)
+		if fileExists(targetSh) {
+			shShimPath := filepath.Join(paths.BinDir, tool)
+			shBody := fmt.Sprintf("#!/bin/sh\nDIR=\"$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\"\nif [ -d \"$DIR/../node/current\" ]; then\n  PATH=\"$DIR/../node/current:$PATH\"\n  export PATH\nfi\nexec \"$DIR/../pnpm/%s\" \"$@\"\n", tool)
+			if err := os.WriteFile(shShimPath, []byte(shBody), 0755); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 

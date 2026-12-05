@@ -134,6 +134,7 @@ func (p *Paths) FindTool(names ...string) string {
 				filepath.Join(p.ToolsDir, "go", "current", "bin", name),
 				filepath.Join(p.ToolsDir, "go", "bin", name),
 				filepath.Join(p.ToolsDir, "node", "current", name),
+				filepath.Join(p.ToolsDir, "pnpm", name),
 				filepath.Join(p.ToolsDir, "php", "current", name),
 				filepath.Join(p.ToolsDir, "python", "current", name),
 				filepath.Join(p.ToolsDir, "python", "current", "Scripts", name),

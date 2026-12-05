@@ -2209,3 +2209,108 @@ http.createServer((req, res) => res.end('NODE_OK:' + port)).listen(port, '127.0.
 		t.Fatalf("expected site_apps cleaned up after switching to static, got %+v", app)
 	}
 }
+
+func TestEnsurePnpmInstalledShimsAndSwitch(t *testing.T) {
+	eng := newTestEngine(t)
+	nodeV20 := filepath.Join(eng.paths.ToolsDir, "node", "v20.19.0")
+	nodeV22 := filepath.Join(eng.paths.ToolsDir, "node", "v22.14.0")
+	for _, dir := range []string{nodeV20, nodeV22} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "node.exe"), []byte("node"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := CreateJunction(filepath.Join(eng.paths.ToolsDir, "node", "current"), nodeV22); err != nil {
+		t.Fatalf("CreateJunction node/current failed: %v", err)
+	}
+
+	origFn := installPnpmWithNpmFn
+	t.Cleanup(func() { installPnpmWithNpmFn = origFn })
+
+	// 1. Failing installer when pnpm does not exist yet must return an error.
+	installPnpmWithNpmFn = func(context.Context, LogCallback, *Paths, string, string) error {
+		return fmt.Errorf("registry unreachable")
+	}
+	if err := eng.ensurePnpmInstalled(t.Context(), nil, nodeV22); err == nil {
+		t.Fatalf("expected ensurePnpmInstalled to fail when offline and pnpm is missing")
+	}
+
+	// 2. Successful install creates pnpm prefix files + BinDir shims + PNPM_HOME + PATH entry.
+	var calls int
+	installPnpmWithNpmFn = func(_ context.Context, _ LogCallback, _ *Paths, gotNodeDir, gotPnpmDir string) error {
+		calls++
+		if !strings.EqualFold(gotNodeDir, nodeV22) {
+			t.Fatalf("nodeDir = %q, want %q", gotNodeDir, nodeV22)
+		}
+		for _, tool := range []string{"pnpm", "pnpx"} {
+			if err := os.WriteFile(filepath.Join(gotPnpmDir, tool+".cmd"), []byte("@echo off\r\n"), 0644); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(gotPnpmDir, tool), []byte("#!/bin/sh\n"), 0755); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := eng.ensurePnpmInstalled(t.Context(), nil, nodeV22); err != nil {
+		t.Fatalf("ensurePnpmInstalled failed: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 npm pnpm install call, got %d", calls)
+	}
+
+	pnpmDir := filepath.Join(eng.paths.ToolsDir, "pnpm")
+	for _, rel := range []string{"pnpm.cmd", "pnpm", "pnpx.cmd", "pnpx"} {
+		shimPath := filepath.Join(eng.paths.BinDir, rel)
+		if !fileExists(shimPath) {
+			t.Fatalf("expected shim %s to exist", shimPath)
+		}
+	}
+	cmdBodyBytes, _ := os.ReadFile(filepath.Join(eng.paths.BinDir, "pnpm.cmd"))
+	if !strings.Contains(string(cmdBodyBytes), filepath.Join(pnpmDir, "pnpm.cmd")) {
+		t.Fatalf("unexpected pnpm.cmd shim contents:\n%s", string(cmdBodyBytes))
+	}
+
+	if got := eng.paths.FindTool("pnpm"); !eng.paths.isCanonicalWdevPath(got) {
+		t.Fatalf("expected FindTool(pnpm) inside canonical wdev path, got %q", got)
+	}
+	if envMap := canonicalProcessEnvMap(eng.paths); envMap["PNPM_HOME"] != pnpmDir {
+		t.Fatalf("expected PNPM_HOME=%q, got %q", pnpmDir, envMap["PNPM_HOME"])
+	}
+	var hasPnpmInPath bool
+	for _, d := range desiredUserPathDirs(eng.paths) {
+		if strings.EqualFold(d, pnpmDir) {
+			hasPnpmInPath = true
+			break
+		}
+	}
+	if !hasPnpmInPath {
+		t.Fatalf("expected desiredUserPathDirs to contain %q", pnpmDir)
+	}
+
+	// 3. Offline fallback when pnpm already exists keeps shims intact and succeeds.
+	_ = os.Remove(filepath.Join(eng.paths.BinDir, "pnpm.cmd"))
+	installPnpmWithNpmFn = func(context.Context, LogCallback, *Paths, string, string) error {
+		return fmt.Errorf("offline")
+	}
+	if err := eng.ensurePnpmInstalled(t.Context(), nil, nodeV22); err != nil {
+		t.Fatalf("expected offline fallback when pnpm already installed, got: %v", err)
+	}
+	if !fileExists(filepath.Join(eng.paths.BinDir, "pnpm.cmd")) {
+		t.Fatalf("expected pnpm.cmd shim restored even when refresh fails")
+	}
+
+	// 4. Switching Node version via SwitchRuntime keeps canonical pnpm shims active.
+	_ = os.Remove(filepath.Join(eng.paths.BinDir, "pnpm.cmd"))
+	if err := eng.SwitchRuntime(t.Context(), nil, "node", "v20.19.0"); err != nil {
+		t.Fatalf("SwitchRuntime(node, v20.19.0) failed: %v", err)
+	}
+	if active := eng.ActiveNodeVersion(); active != "v20.19.0" {
+		t.Fatalf("expected active node v20.19.0, got %q", active)
+	}
+	if !fileExists(filepath.Join(eng.paths.BinDir, "pnpm.cmd")) {
+		t.Fatalf("expected pnpm.cmd shim preserved after switching Node version")
+	}
+}

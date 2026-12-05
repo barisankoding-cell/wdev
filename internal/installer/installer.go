@@ -170,6 +170,12 @@ func needsSudo(name string, args ...string) bool {
 				return true
 			}
 		}
+	case "node", "npm", "corepack":
+		for _, arg := range args {
+			if strings.Contains(arg, "/usr/local") {
+				return true
+			}
+		}
 	case "mkcert":
 		for _, arg := range args {
 			if arg == "-install" {
@@ -488,7 +494,7 @@ func normalizeJavaInstallMajor(ver string) string {
 func (inst *Installer) InstallNode(ctx context.Context, cb LogCallback, ver string) error {
 	ver = normalizeNodeInstallVersion(ver)
 	cb(fmt.Sprintf("--- [2] Memasang Node.js v%s ---", ver))
-	inst.GuardToolchainColumns(ctx, cb, "node", "npm", "npx", "corepack")
+	inst.GuardToolchainColumns(ctx, cb, "node", "npm", "npx", "corepack", "pnpm", "pnpx")
 
 	arch := runtime.GOARCH
 	if arch == "amd64" {
@@ -563,9 +569,85 @@ func (inst *Installer) InstallNode(ctx context.Context, cb LogCallback, ver stri
 
 	// Hapus paket Node.js bawaan distro bila ada agar tidak terjadi duplikasi
 	inst.removeDistroPackagesIfInstalled(ctx, cb, "nodejs", "npm", "nodejs-npm")
+	if err := inst.ensurePnpmInstalled(ctx, cb, targetDir); err != nil {
+		return err
+	}
 	inst.ensureWdevProfileEnv(ctx, cb)
 
-	cb(fmt.Sprintf("✓ Node.js v%s berhasil dipasang di /usr/local/bin/node", fullVer))
+	cb(fmt.Sprintf("✓ Node.js v%s & pnpm berhasil dipasang di /usr/local/bin", fullVer))
+	return nil
+}
+
+const defaultLinuxPnpmDir = "/usr/local/lib/nodejs/pnpm"
+
+var installLinuxPnpmWithNpmFn = defaultInstallLinuxPnpmWithNpm
+
+func (inst *Installer) ensurePnpmInstalled(ctx context.Context, cb LogCallback, nodeDir string) error {
+	if cb == nil {
+		cb = func(string) {}
+	}
+	if strings.TrimSpace(nodeDir) == "" {
+		nodeDir = "/usr/local/lib/nodejs/current"
+	}
+	pnpmDir := defaultLinuxPnpmDir
+	cacheDir := filepath.Join(pnpmDir, ".npm-cache")
+	alreadyInstalled := fileExistsAt(filepath.Join(pnpmDir, "bin", "pnpm"))
+
+	cb("Memasang pnpm ke " + pnpmDir + "...")
+	if err := inst.runCmd(ctx, cb, "mkdir", "-p", pnpmDir); err != nil {
+		return fmt.Errorf("gagal membuat direktori pnpm: %w", err)
+	}
+
+	if err := installLinuxPnpmWithNpmFn(ctx, inst, cb, nodeDir, pnpmDir, cacheDir); err != nil {
+		_ = inst.runCmd(ctx, cb, "rm", "-rf", cacheDir)
+		if !alreadyInstalled {
+			return fmt.Errorf("gagal memasang pnpm: %w", err)
+		}
+		cb(fmt.Sprintf("[WARN] Gagal memperbarui pnpm (%v), mempertahankan instalasi pnpm yang ada.", err))
+	} else {
+		_ = inst.runCmd(ctx, cb, "rm", "-rf", cacheDir)
+	}
+
+	_ = inst.runCmd(ctx, cb, "chown", "-R", "root:root", pnpmDir)
+	_ = inst.runCmd(ctx, cb, "chmod", "-R", "go-w,a+rX", pnpmDir)
+
+	if err := inst.linkLinuxPnpmBins(ctx, cb, pnpmDir); err != nil {
+		return err
+	}
+	cb("✓ pnpm siap digunakan di /usr/local/bin/pnpm")
+	return nil
+}
+
+func defaultInstallLinuxPnpmWithNpm(ctx context.Context, inst *Installer, cb LogCallback, nodeDir, pnpmDir, cacheDir string) error {
+	npmBin := filepath.Join(nodeDir, "bin", "npm")
+	if !fileExistsAt(npmBin) {
+		npmBin = findTool("npm")
+	}
+	if npmBin == "" {
+		return fmt.Errorf("npm tidak ditemukan di %s", nodeDir)
+	}
+	pathVal := filepath.Join(nodeDir, "bin") + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	extraEnv := [][2]string{
+		{"PATH", pathVal},
+		{"npm_config_prefix", pnpmDir},
+		{"npm_config_cache", cacheDir},
+		{"npm_config_update_notifier", "false"},
+	}
+	return inst.runCmdWithEnv(ctx, cb, extraEnv, npmBin, "install", "-g", "pnpm", "--prefix", pnpmDir, "--no-audit", "--no-fund", "--loglevel=error")
+}
+
+func (inst *Installer) linkLinuxPnpmBins(ctx context.Context, cb LogCallback, pnpmDir string) error {
+	for _, b := range []string{"pnpm", "pnpx"} {
+		src := filepath.Join(pnpmDir, "bin", b)
+		if !fileExistsAt(src) {
+			continue
+		}
+		dst := filepath.Join("/usr/local/bin", b)
+		_ = inst.runCmd(ctx, cb, "rm", "-f", dst)
+		if err := inst.runCmd(ctx, cb, "ln", "-sfn", src, dst); err != nil {
+			return fmt.Errorf("gagal membuat symlink %s: %w", dst, err)
+		}
+	}
 	return nil
 }
 

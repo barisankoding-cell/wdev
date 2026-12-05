@@ -14,7 +14,10 @@ func TestCanonicalPrefixMatch(t *testing.T) {
 		want     bool
 	}{
 		{"/usr/local/lib/nodejs/node-v22/bin/node", []string{"/usr/local/lib/nodejs/"}, true},
+		{"/usr/local/lib/nodejs/pnpm/bin/pnpm", []string{"/usr/local/lib/nodejs/"}, true},
+		{"/usr/local/lib/nodejs/pnpm/bin/pnpx", []string{"/usr/local/lib/nodejs/"}, true},
 		{"/usr/bin/node", []string{"/usr/local/lib/nodejs/"}, false},
+		{"/usr/bin/pnpm", []string{"/usr/local/lib/nodejs/"}, false},
 		{"/usr/local/bin/mkcert", []string{"/usr/local/bin/mkcert"}, true},
 		{"/usr/bin/mkcert", []string{"/usr/local/bin/mkcert"}, false},
 		{"/usr/local/mold/bin/mold", []string{"/usr/local/mold/", "/usr/bin/mold"}, true},
@@ -165,6 +168,7 @@ func TestToolchainSudoHandlingAndEnvOverrides(t *testing.T) {
 			{"git", []string{"config", "--system", "--add", "safe.directory", "/usr/local/flutter"}},
 			{"git", []string{"clone", "-b", "stable", "https://github.com/flutter/flutter.git", "/usr/local/flutter"}},
 			{"/usr/local/bin/mkcert", []string{"-install"}},
+			{"/usr/local/lib/nodejs/node-v22/bin/npm", []string{"install", "-g", "pnpm", "--prefix", "/usr/local/lib/nodejs/pnpm"}},
 		} {
 			if !needsSudo(tc.name, tc.args...) {
 				t.Fatalf("needsSudo(%q, %v) harus true saat non-root", tc.name, tc.args)
@@ -203,6 +207,20 @@ func TestToolchainSudoHandlingAndEnvOverrides(t *testing.T) {
 		dir := t.TempDir()
 		if !needsRootPermFix(dir) {
 			t.Fatal("direktori milik non-root harus terdeteksi needsRootPermFix saat bukan root")
+		}
+	}
+}
+
+func TestManagedToolsIncludesPnpm(t *testing.T) {
+	found := map[string]bool{}
+	for _, tool := range managedTools {
+		if tool.Name == "pnpm" || tool.Name == "pnpx" {
+			found[tool.Name] = canonicalPrefixMatch("/usr/local/lib/nodejs/pnpm/bin/"+tool.Name, tool.Canonical)
+		}
+	}
+	for _, name := range []string{"pnpm", "pnpx"} {
+		if !found[name] {
+			t.Fatalf("managedTools belum mendaftarkan %s secara kanonik", name)
 		}
 	}
 }

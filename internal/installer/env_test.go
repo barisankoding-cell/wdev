@@ -140,6 +140,8 @@ func TestProfileScriptSingleSource(t *testing.T) {
 		`export npm_config_prefix="${HOME}/.npm-global"`,
 		"ORCA_BROWSER_EXECUTABLE",
 		`_wdev_prepend_path "/usr/local/cargo/bin"`,
+		`_wdev_prepend_path "/usr/local/lib/nodejs/current/bin"`,
+		`_wdev_prepend_path "/usr/local/lib/nodejs/pnpm/bin"`,
 		`_wdev_append_path "${HOME}/.cargo/bin"`,
 		`_wdev_append_path "${HOME}/.npm-global/bin"`,
 		`_wdev_append_path "${GOPATH:-${HOME}/go}/bin"`,
@@ -326,5 +328,24 @@ func TestProfileScriptSccacheWrapper(t *testing.T) {
 	}
 	if string(out) != "UNSET" {
 		t.Fatalf("RUSTC_WRAPPER saat biner tidak ada = %q, want UNSET", string(out))
+	}
+}
+
+func TestToolLinkSpecsIncludesPnpm(t *testing.T) {
+	links := map[string]toolLinkSpec{}
+	for _, spec := range toolLinkSpecs {
+		links[spec.link] = spec
+	}
+	for _, name := range []string{"pnpm", "pnpx"} {
+		spec, ok := links[name]
+		if !ok {
+			t.Fatalf("toolLinkSpecs harus mencakup %s", name)
+		}
+		if !spec.allowed("/usr/local/lib/nodejs/pnpm/bin/" + name) {
+			t.Fatalf("toolLinkSpec %s harus mengizinkan /usr/local/lib/nodejs/pnpm/bin/%s", name, name)
+		}
+		if spec.allowed("/usr/bin/" + name) {
+			t.Fatalf("toolLinkSpec %s tidak boleh mengizinkan /usr/bin/%s", name, name)
+		}
 	}
 }

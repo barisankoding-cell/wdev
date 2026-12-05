@@ -41,6 +41,7 @@ func canonicalToolDirs() []string {
 		filepath.Join(toolsDir, "go", "current", "bin"),
 		filepath.Join(toolsDir, "go", "bin"),
 		filepath.Join(toolsDir, "node", "current"),
+		filepath.Join(toolsDir, "pnpm"),
 		filepath.Join(toolsDir, "cargo", "bin"),
 		filepath.Join(toolsDir, "bun"),
 		filepath.Join(toolsDir, "bun", "bin"),

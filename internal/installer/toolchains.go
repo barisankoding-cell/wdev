@@ -562,6 +562,16 @@ func (inst *Installer) GetToolchainStatusesLocale(ctx context.Context, forceRefr
 					extra = "NPM v" + strings.TrimSpace(string(out))
 				}
 			}
+			if pnpmBin := findTool("pnpm"); pnpmBin != "" {
+				if out, err := toolCmd(ctx, pnpmBin, "-v").CombinedOutput(); err == nil {
+					pv := "pnpm v" + strings.TrimPrefix(strings.TrimSpace(string(out)), "v")
+					if extra != "" {
+						extra += " · " + pv
+					} else {
+						extra = pv
+					}
+				}
+			}
 		}
 		latestVer := latestMap["node"]
 		if latestVer == "" {
@@ -571,7 +581,7 @@ func (inst *Installer) GetToolchainStatusesLocale(ctx context.Context, forceRefr
 			ID:               "node",
 			Name:             "🟢 Node.js LTS & NPM",
 			Category:         "Web & Fullstack",
-			Description:      i18n.Pick(loc, "Modern V8 LTS JavaScript runtime with npm package manager in /usr/local/lib/nodejs.", "Runtime JavaScript v8 modern LTS dengan package manager npm di /usr/local/lib/nodejs."),
+			Description:      i18n.Pick(loc, "Modern V8 LTS JavaScript runtime with npm & pnpm package managers in /usr/local/lib/nodejs.", "Runtime JavaScript v8 modern LTS dengan package manager npm & pnpm di /usr/local/lib/nodejs."),
 			Installed:        installed,
 			InstalledVersion: installedVer,
 			ExtraInfo:        extra,

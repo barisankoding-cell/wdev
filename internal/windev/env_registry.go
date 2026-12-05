@@ -245,6 +245,9 @@ func desiredUserEnvVars(paths *Paths) [][2]string {
 	if dirExists(filepath.Join(paths.ToolsDir, "bun")) {
 		vars = append(vars, [2]string{"BUN_INSTALL", filepath.Join(paths.ToolsDir, "bun")})
 	}
+	if dirExists(filepath.Join(paths.ToolsDir, "pnpm")) {
+		vars = append(vars, [2]string{"PNPM_HOME", filepath.Join(paths.ToolsDir, "pnpm")})
+	}
 	if dirExists(paths.CARootDir) {
 		vars = append(vars, [2]string{"CAROOT", paths.CARootDir})
 		rootCA := filepath.Join(paths.CARootDir, "rootCA.pem")
@@ -269,6 +272,7 @@ func desiredUserPathDirs(paths *Paths) []string {
 		gitBin,
 		goBin,
 		filepath.Join(paths.ToolsDir, "node", "current"),
+		filepath.Join(paths.ToolsDir, "pnpm"),
 		filepath.Join(paths.ToolsDir, "php", "current"),
 		filepath.Join(paths.ToolsDir, "python", "current"),
 		filepath.Join(paths.ToolsDir, "python", "current", "Scripts"),

@@ -547,3 +547,68 @@ func TestRepairToolchainAutoFixesMissingGitAndOfflineFallback(t *testing.T) {
 		t.Fatalf("expected RepairToolchain to fail when offline and no fallback git exists")
 	}
 }
+
+func TestAuditDetectsForeignPnpmAndIgnoresCanonicalOrStoreOnly(t *testing.T) {
+	eng := newTestEngine(t)
+
+	// 1. Canonical wdev pnpm + BinDir shim must NOT be flagged.
+	pnpmDir := filepath.Join(eng.paths.ToolsDir, "pnpm")
+	if err := os.MkdirAll(pnpmDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pnpmDir, "pnpm.cmd"), []byte("@echo off\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureWindowsPnpmShims(eng.paths, pnpmDir); err != nil {
+		t.Fatalf("ensureWindowsPnpmShims failed: %v", err)
+	}
+
+	// 2. Cache/store-only %LOCALAPPDATA%\pnpm\store without binaries must NOT be flagged.
+	fakeRoot := nonSystemTempDir(t, "wdev-pnpm-audit-*")
+	localAppData := filepath.Join(fakeRoot, "AppData", "Local")
+	t.Setenv("LOCALAPPDATA", localAppData)
+	storeDir := filepath.Join(localAppData, "pnpm", "store")
+	if err := os.MkdirAll(storeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	findingsClean := eng.auditToolchainWith(
+		context.Background(),
+		nil,
+		[]string{eng.paths.BinDir, pnpmDir},
+		nil,
+		filepath.Join(fakeRoot, "home"),
+		false,
+	)
+	for _, f := range findingsClean {
+		if f.Tool == "pnpm" {
+			t.Fatalf("did not expect canonical pnpm or cache-only store to be flagged, got %+v", f)
+		}
+	}
+
+	// 3. Foreign pnpm.exe in %LOCALAPPDATA%\pnpm MUST be flagged as both foreign-dir & foreign-binary.
+	foreignPnpmDir := filepath.Join(localAppData, "pnpm")
+	if err := os.WriteFile(filepath.Join(foreignPnpmDir, "pnpm.exe"), []byte("foreign-pnpm"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	findingsForeign := eng.auditToolchainWith(
+		context.Background(),
+		nil,
+		[]string{eng.paths.BinDir, pnpmDir, foreignPnpmDir},
+		nil,
+		filepath.Join(fakeRoot, "home"),
+		false,
+	)
+	var gotForeignBin, gotForeignDir bool
+	for _, f := range findingsForeign {
+		if f.Tool == "pnpm" && f.Kind == "foreign-binary" {
+			gotForeignBin = true
+		}
+		if f.Tool == "pnpm" && f.Kind == "foreign-dir" {
+			gotForeignDir = true
+		}
+	}
+	if !gotForeignBin || !gotForeignDir {
+		t.Fatalf("expected foreign-binary and foreign-dir findings for pnpm, got %+v", findingsForeign)
+	}
+}

@@ -40,6 +40,8 @@ var toolLinkSpecs = []toolLinkSpec{
 	{link: "npm", prefixes: []string{"/usr/local/lib/nodejs/"}},
 	{link: "npx", prefixes: []string{"/usr/local/lib/nodejs/"}},
 	{link: "corepack", prefixes: []string{"/usr/local/lib/nodejs/"}},
+	{link: "pnpm", prefixes: []string{"/usr/local/lib/nodejs/"}},
+	{link: "pnpx", prefixes: []string{"/usr/local/lib/nodejs/"}},
 	{link: "flutter", prefixes: []string{"/usr/local/flutter/bin/"}},
 	{link: "dart", prefixes: []string{"/usr/local/flutter/bin/"}},
 	{link: "rustup", prefixes: []string{"/usr/local/cargo/bin/"}},
@@ -91,6 +93,9 @@ func (s toolLinkSpec) canonicalTarget() string {
 			return candidate
 		}
 		if strings.Contains(p, "/nodejs/") {
+			if pnpmCand := filepath.Join("/usr/local/lib/nodejs/pnpm/bin", s.link); fileExistsAt(pnpmCand) {
+				return pnpmCand
+			}
 			if cur := filepath.Join("/usr/local/lib/nodejs/current/bin", s.link); fileExistsAt(cur) {
 				return cur
 			}
@@ -176,6 +181,7 @@ _wdev_prepend_path "/usr/local/android-sdk/emulator"
 _wdev_prepend_path "/usr/local/android-sdk/platform-tools"
 _wdev_prepend_path "/usr/local/android-sdk/cmdline-tools/latest/bin"
 _wdev_prepend_path "/usr/local/lib/nodejs/current/bin"
+_wdev_prepend_path "/usr/local/lib/nodejs/pnpm/bin"
 if [ "$(id -u)" -ne 0 ] && [ -n "${HOME:-}" ]; then
 	_wdev_append_path "${HOME}/.cargo/bin"
 	_wdev_append_path "${HOME}/.npm-global/bin"

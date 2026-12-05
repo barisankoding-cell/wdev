@@ -147,6 +147,14 @@ func (m *Manager) SwitchNode(ver string) error {
 			_ = os.Symlink(src, dst)
 		}
 	}
+	for _, b := range []string{"pnpm", "pnpx"} {
+		src := filepath.Join(nodeBase, "pnpm", "bin", b)
+		dst := filepath.Join("/usr/local/bin", b)
+		if _, err := os.Stat(src); err == nil {
+			_ = os.Remove(dst)
+			_ = os.Symlink(src, dst)
+		}
+	}
 
 	return nil
 }

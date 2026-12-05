@@ -15,6 +15,7 @@ func canonicalToolDirs() []string {
 		"/usr/local/go/bin",
 		"/usr/local/cargo/bin",
 		"/usr/local/lib/nodejs/current/bin",
+		"/usr/local/lib/nodejs/pnpm/bin",
 		"/usr/bin",
 		"/bin",
 	}

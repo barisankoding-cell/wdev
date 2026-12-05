@@ -259,6 +259,14 @@ func (e *Engine) SwitchRuntime(ctx context.Context, cb LogCallback, runtimeName,
 		if err := e.switchJunctionTool(cb, "node", ver); err != nil {
 			return err
 		}
+		pnpmDir := filepath.Join(e.paths.ToolsDir, "pnpm")
+		if !fileExists(filepath.Join(pnpmDir, "pnpm.cmd")) {
+			if err := e.ensurePnpmInstalled(ctx, cb, filepath.Join(e.paths.ToolsDir, "node", "current")); err != nil {
+				cb(fmt.Sprintf("[WARN] pnpm belum terpasang (%v)", err))
+			}
+		} else {
+			_ = ensureWindowsPnpmShims(e.paths, pnpmDir)
+		}
 		e.syncUserEnv()
 		return nil
 	case "php":
