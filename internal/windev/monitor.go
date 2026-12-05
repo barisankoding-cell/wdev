@@ -55,18 +55,20 @@ var cpuSampleState struct {
 
 // ServiceStatus matches frontend SystemStats.services item schema.
 type ServiceStatus struct {
-	Name             string `json:"name"`
-	DisplayName      string `json:"display_name"`
-	Category         string `json:"category"`
-	Active           bool   `json:"active"`
-	Starting         bool   `json:"starting,omitempty"`
-	StatusText       string `json:"status_text"`
-	Version          string `json:"version,omitempty"`
-	Port             string `json:"port,omitempty"`
-	Installed        bool   `json:"installed"`
-	HasUpdate        bool   `json:"has_update"`
-	InstallComponent string `json:"install_component,omitempty"`
-	ConfigPreset     string `json:"config_preset,omitempty"`
+	Name              string   `json:"name"`
+	DisplayName       string   `json:"display_name"`
+	Category          string   `json:"category"`
+	Active            bool     `json:"active"`
+	Starting          bool     `json:"starting,omitempty"`
+	StatusText        string   `json:"status_text"`
+	Version           string   `json:"version,omitempty"`
+	Port              string   `json:"port,omitempty"`
+	Installed         bool     `json:"installed"`
+	HasUpdate         bool     `json:"has_update"`
+	InstallComponent  string   `json:"install_component,omitempty"`
+	ConfigPreset      string   `json:"config_preset,omitempty"`
+	DefaultVersion    string   `json:"default_version,omitempty"`
+	AvailableVersions []string `json:"available_versions,omitempty"`
 }
 
 // MountDriveInfo matches frontend SystemStats.mount_drives item schema.
@@ -377,6 +379,15 @@ func (e *Engine) collectServiceStatuses() []ServiceStatus {
 		redisPreset = e.detectServicePreset("redis")
 	}
 
+	phpDefault := majorMinorOrNone(phpVer)
+	if phpDefault == "" || phpDefault == "None" {
+		phpDefault = "8.4"
+	}
+	pgDefault := majorPartOrNone(pgVer)
+	if pgDefault == "" || pgDefault == "None" {
+		pgDefault = "17"
+	}
+
 	return []ServiceStatus{
 		{
 			Name:             "nginx",
@@ -392,30 +403,34 @@ func (e *Engine) collectServiceStatuses() []ServiceStatus {
 			ConfigPreset:     nginxPreset,
 		},
 		{
-			Name:             "php-fpm",
-			DisplayName:      "PHP FastCGI (php-cgi)",
-			Category:         "web",
-			Active:           phpActive,
-			Starting:         phpStarting,
-			StatusText:       activeLabel(phpBin != "", phpActive, phpStarting),
-			Version:          phpVer,
-			Port:             "90xx",
-			Installed:        phpBin != "",
-			InstallComponent: "php",
-			ConfigPreset:     phpPreset,
+			Name:              "php-fpm",
+			DisplayName:       "PHP FastCGI (php-cgi)",
+			Category:          "web",
+			Active:            phpActive,
+			Starting:          phpStarting,
+			StatusText:        activeLabel(phpBin != "", phpActive, phpStarting),
+			Version:           phpVer,
+			Port:              "90xx",
+			Installed:         phpBin != "",
+			InstallComponent:  "php",
+			ConfigPreset:      phpPreset,
+			DefaultVersion:    phpDefault,
+			AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("php"), defaultPHPVersions...),
 		},
 		{
-			Name:             "postgresql",
-			DisplayName:      "PostgreSQL",
-			Category:         "database",
-			Active:           pgActive,
-			Starting:         pgStarting,
-			StatusText:       activeLabel(pgInstalled, pgActive, pgStarting),
-			Version:          pgVer,
-			Port:             fmt.Sprintf("%d", e.PostgresPort(pgVer)),
-			Installed:        pgInstalled,
-			InstallComponent: "postgres",
-			ConfigPreset:     pgPreset,
+			Name:              "postgresql",
+			DisplayName:       "PostgreSQL",
+			Category:          "database",
+			Active:            pgActive,
+			Starting:          pgStarting,
+			StatusText:        activeLabel(pgInstalled, pgActive, pgStarting),
+			Version:           pgVer,
+			Port:              fmt.Sprintf("%d", e.PostgresPort(pgVer)),
+			Installed:         pgInstalled,
+			InstallComponent:  "postgres",
+			ConfigPreset:      pgPreset,
+			DefaultVersion:    pgDefault,
+			AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("postgres"), defaultPostgresVersions...),
 		},
 		{
 			Name:             "redis",

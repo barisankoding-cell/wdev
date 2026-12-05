@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +39,261 @@ type toolchainCache struct {
 
 var globalToolchainCache = &toolchainCache{
 	latest: make(map[string]string),
+}
+
+const (
+	defaultNodeBaseDir = "/usr/local/lib/nodejs"
+	defaultJavaJVMDir  = "/usr/lib/jvm"
+)
+
+type nodeDistRelease struct {
+	Version string `json:"version"`
+	LTS     any    `json:"lts"`
+}
+
+// InvalidateToolchainCacheFor membersihkan cache versi rilis toolchain.
+// Jika prefix kosong, seluruh cache dibersihkan; jika installedMajor sudah tersedia di cache,
+// entri tetap dipertahankan agar pemuatan halaman berikutnya tetap instan.
+func InvalidateToolchainCacheFor(prefix, installedMajor string) {
+	globalToolchainCache.mu.Lock()
+	defer globalToolchainCache.mu.Unlock()
+	if prefix == "" {
+		globalToolchainCache.checkedAt = time.Time{}
+		globalToolchainCache.latest = make(map[string]string)
+		return
+	}
+	if installedMajor != "" && globalToolchainCache.latest[prefix+":"+installedMajor] != "" {
+		return
+	}
+	delete(globalToolchainCache.latest, prefix)
+	for k := range globalToolchainCache.latest {
+		if strings.HasPrefix(k, prefix+":") {
+			delete(globalToolchainCache.latest, k)
+		}
+	}
+	globalToolchainCache.checkedAt = time.Time{}
+}
+
+func majorVersionToken(ver string) string {
+	clean := cleanVersion(ver)
+	if clean == "" {
+		return ""
+	}
+	if idx := strings.IndexAny(clean, ".+-"); idx > 0 {
+		clean = clean[:idx]
+	}
+	if _, err := strconv.Atoi(clean); err != nil {
+		return ""
+	}
+	return clean
+}
+
+func parseNodeReleasesByMajor(releases []nodeDistRelease) (latestLTS string, byMajor map[string]string) {
+	byMajor = make(map[string]string)
+	for _, r := range releases {
+		v := strings.TrimSpace(r.Version)
+		if v == "" {
+			continue
+		}
+		if maj := majorVersionToken(v); maj != "" {
+			if _, exists := byMajor[maj]; !exists {
+				byMajor[maj] = v
+			}
+		}
+		if latestLTS == "" {
+			if s, ok := r.LTS.(string); ok && s != "" {
+				latestLTS = v
+			} else if b, ok := r.LTS.(bool); ok && b {
+				latestLTS = v
+			}
+		}
+	}
+	if latestLTS == "" && len(releases) > 0 {
+		latestLTS = strings.TrimSpace(releases[0].Version)
+	}
+	return latestLTS, byMajor
+}
+
+func resolveBranchLatest(latestMap map[string]string, prefix, installedVer string) string {
+	if latestMap == nil {
+		return "-"
+	}
+	if maj := majorVersionToken(installedVer); maj != "" {
+		if v := latestMap[prefix+":"+maj]; v != "" {
+			return v
+		}
+	}
+	if v := latestMap[prefix]; v != "" {
+		return v
+	}
+	return "-"
+}
+
+func parseJavaVersionOutput(out string) string {
+	lines := strings.Split(out, "\n")
+	if len(lines) == 0 {
+		return ""
+	}
+	line := strings.TrimSpace(lines[0])
+	if start := strings.Index(line, "\""); start != -1 {
+		if end := strings.LastIndex(line, "\""); end > start {
+			return line[start+1 : end]
+		}
+	}
+	return line
+}
+
+func scanInstalledNodeMajors(nodeBase string) []string {
+	entries, err := os.ReadDir(nodeBase)
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var majors []string
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() || !strings.HasPrefix(name, "node-v") {
+			continue
+		}
+		vPart := strings.TrimPrefix(name, "node-v")
+		if idx := strings.Index(vPart, "-"); idx != -1 {
+			vPart = vPart[:idx]
+		}
+		if maj := majorVersionToken(vPart); maj != "" && !seen[maj] {
+			seen[maj] = true
+			majors = append(majors, maj)
+		}
+	}
+	return majors
+}
+
+func scanInstalledJavaMajors(jvmDir string) []string {
+	entries, err := os.ReadDir(jvmDir)
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var majors []string
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		for _, part := range strings.Split(name, "-") {
+			if _, err := strconv.Atoi(part); err == nil && len(part) <= 2 && !seen[part] {
+				seen[part] = true
+				majors = append(majors, part)
+			}
+		}
+	}
+	return majors
+}
+
+func mergeVersionMajorsDesc(installed []string, defaults ...string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" || seen[v] {
+			return
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	for _, v := range installed {
+		add(v)
+	}
+	for _, v := range defaults {
+		add(v)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ai, errI := strconv.Atoi(out[i])
+		aj, errJ := strconv.Atoi(out[j])
+		if errI == nil && errJ == nil && ai != aj {
+			return ai > aj
+		}
+		return out[i] > out[j]
+	})
+	return out
+}
+
+// FindNodeBinary mencari executable node dengan memprioritaskan direktori kanonik wdev.
+func FindNodeBinary() string {
+	return findTool("node")
+}
+
+// FindNodeInstallDir mencari direktori instalasi Node.js di nodeBase yang cocok dengan versi target.
+func FindNodeInstallDir(nodeBase, ver string) string {
+	entries, err := os.ReadDir(nodeBase)
+	if err != nil {
+		return ""
+	}
+	cleanVer := strings.TrimPrefix(strings.TrimSpace(ver), "v")
+	if cleanVer == "" {
+		return ""
+	}
+
+	var bestDir string
+	var bestVer string
+	for _, e := range entries {
+		name := e.Name()
+		if name == "current" || name == "pnpm" || !strings.HasPrefix(name, "node-v") {
+			continue
+		}
+		vPart := strings.TrimPrefix(name, "node-v")
+		if idx := strings.Index(vPart, "-"); idx != -1 {
+			vPart = vPart[:idx]
+		}
+		if vPart == cleanVer || strings.HasPrefix(vPart, cleanVer+".") {
+			if bestDir == "" || compareVersions(vPart, bestVer) > 0 {
+				bestDir = filepath.Join(nodeBase, name)
+				bestVer = vPart
+			}
+		}
+	}
+	if bestDir != "" {
+		return bestDir
+	}
+
+	for _, e := range entries {
+		name := e.Name()
+		if name == "v"+cleanVer || name == cleanVer {
+			if resolved, err := filepath.EvalSymlinks(filepath.Join(nodeBase, name)); err == nil {
+				return resolved
+			}
+		}
+	}
+	return ""
+}
+
+// ActiveNodeMajor mengembalikan versi mayor Node.js yang aktif saat ini (mis. "24"), atau "".
+func ActiveNodeMajor() string {
+	if nodeBin := findTool("node"); nodeBin != "" {
+		if out, err := exec.Command(nodeBin, "-v").CombinedOutput(); err == nil {
+			if maj := majorVersionToken(string(out)); maj != "" {
+				return maj
+			}
+		}
+	}
+	if target, err := os.Readlink(filepath.Join(defaultNodeBaseDir, "current")); err == nil {
+		base := filepath.Base(target)
+		if strings.HasPrefix(base, "node-v") {
+			return majorVersionToken(strings.TrimPrefix(base, "node-"))
+		}
+	}
+	return ""
+}
+
+// ActiveJavaMajor mengembalikan versi mayor OpenJDK yang aktif saat ini (mis. "21"), atau "".
+func ActiveJavaMajor() string {
+	if javaBin := findTool("java"); javaBin != "" {
+		if out, err := exec.Command(javaBin, "-version").CombinedOutput(); err == nil {
+			if ver := parseJavaVersionOutput(string(out)); ver != "" {
+				return majorVersionToken(ver)
+			}
+		}
+	}
+	return ""
 }
 
 // toolCmd mengeksekusi perintah dengan environment toolchain lengkap (CARGO_HOME, RUSTUP_HOME, dsb).
@@ -257,7 +513,7 @@ func (inst *Installer) fetchLatestVersions(ctx context.Context) map[string]strin
 		}
 	}()
 
-	// 2. Node.js (Cocokkan dengan major yang terpasang atau rilis LTS terbaru)
+	// 2. Node.js (Simpan rilis terbaru per-mayor agar sinkron saat switch runtime, plus LTS default)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -269,39 +525,14 @@ func (inst *Installer) fetchLatestVersions(ctx context.Context) map[string]strin
 		resp, err := client.Do(req)
 		if err == nil && resp.StatusCode == http.StatusOK {
 			defer resp.Body.Close()
-			var releases []struct {
-				Version string `json:"version"`
-				LTS     any    `json:"lts"`
-			}
+			var releases []nodeDistRelease
 			if err := json.NewDecoder(resp.Body).Decode(&releases); err == nil {
-				curMajor := ""
-				if nodeBin := findTool("node"); nodeBin != "" {
-					if out, err := toolCmd(ctx, nodeBin, "-v").CombinedOutput(); err == nil {
-						v := strings.TrimSpace(string(out))
-						if strings.HasPrefix(v, "v") {
-							curMajor = strings.Split(v, ".")[0] + "."
-						}
-					}
+				latestLTS, byMajor := parseNodeReleasesByMajor(releases)
+				if latestLTS != "" {
+					setLatest("node", latestLTS)
 				}
-				chosen := ""
-				if curMajor != "" {
-					for _, r := range releases {
-						if strings.HasPrefix(r.Version, curMajor) {
-							chosen = r.Version
-							break
-						}
-					}
-				}
-				if chosen == "" {
-					for _, r := range releases {
-						if r.LTS != false && r.LTS != nil {
-							chosen = r.Version
-							break
-						}
-					}
-				}
-				if chosen != "" {
-					setLatest("node", chosen)
+				for maj, ver := range byMajor {
+					setLatest("node:"+maj, ver)
 				}
 			}
 		}
@@ -360,26 +591,28 @@ func (inst *Installer) fetchLatestVersions(ctx context.Context) map[string]strin
 	}()
 
 	// 5. OpenJDK Java (Eclipse Adoptium API) & Redis (APT/DNF)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		javaMajor := "21"
-		if javaBin := findTool("java"); javaBin != "" {
-			if out, err := toolCmd(ctx, javaBin, "-version").CombinedOutput(); err == nil {
-				line := strings.Split(string(out), "\n")[0]
-				if start := strings.Index(line, "\""); start != -1 {
-					if end := strings.LastIndex(line, "\""); end > start {
-						if m := strings.Split(line[start+1:end], ".")[0]; m != "" {
-							javaMajor = m
-						}
-					}
-				}
+	activeJavaMajor := "21"
+	if javaBin := findTool("java"); javaBin != "" {
+		if out, err := toolCmd(ctx, javaBin, "-version").CombinedOutput(); err == nil {
+			if m := majorVersionToken(parseJavaVersionOutput(string(out))); m != "" {
+				activeJavaMajor = m
 			}
 		}
-		if _, verStr, err := fetchAdoptiumLatest(ctx, javaMajor); err == nil && verStr != "" {
-			setLatest("java", verStr)
-		}
-	}()
+	}
+	javaMajorsToFetch := mergeVersionMajorsDesc(scanInstalledJavaMajors(defaultJavaJVMDir), activeJavaMajor)
+	for _, jm := range javaMajorsToFetch {
+		major := jm
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, verStr, err := fetchAdoptiumLatest(ctx, major); err == nil && verStr != "" {
+				setLatest("java:"+major, verStr)
+				if major == activeJavaMajor {
+					setLatest("java", verStr)
+				}
+			}
+		}()
+	}
 
 	wg.Add(1)
 	go func() {
@@ -573,21 +806,19 @@ func (inst *Installer) GetToolchainStatusesLocale(ctx context.Context, forceRefr
 				}
 			}
 		}
-		latestVer := latestMap["node"]
-		if latestVer == "" {
-			latestVer = "-"
-		}
+		latestVer := resolveBranchLatest(latestMap, "node", installedVer)
 		items[2] = ToolchainStatus{
-			ID:               "node",
-			Name:             "🟢 Node.js LTS & NPM",
-			Category:         "Web & Fullstack",
-			Description:      i18n.Pick(loc, "Modern V8 LTS JavaScript runtime with npm & pnpm package managers in /usr/local/lib/nodejs.", "Runtime JavaScript v8 modern LTS dengan package manager npm & pnpm di /usr/local/lib/nodejs."),
-			Installed:        installed,
-			InstalledVersion: installedVer,
-			ExtraInfo:        extra,
-			LatestVersion:    latestVer,
-			HasUpdate:        installed && hasNewerVersion(installedVer, latestVer),
-			InstallComponent: "node",
+			ID:                "node",
+			Name:              "🟢 Node.js LTS & NPM",
+			Category:          "Web & Fullstack",
+			Description:       i18n.Pick(loc, "Modern V8 LTS JavaScript runtime with npm & pnpm package managers in /usr/local/lib/nodejs.", "Runtime JavaScript v8 modern LTS dengan package manager npm & pnpm di /usr/local/lib/nodejs."),
+			Installed:         installed,
+			InstalledVersion:  installedVer,
+			ExtraInfo:         extra,
+			LatestVersion:     latestVer,
+			HasUpdate:         installed && hasNewerVersion(installedVer, latestVer),
+			InstallComponent:  "node",
+			AvailableVersions: mergeVersionMajorsDesc(scanInstalledNodeMajors(defaultNodeBaseDir), "24", "22", "20"),
 		}
 	}()
 
@@ -600,21 +831,9 @@ func (inst *Installer) GetToolchainStatusesLocale(ctx context.Context, forceRefr
 		extra := ""
 		if installed {
 			if out, err := toolCmd(ctx, javaBin, "-version").CombinedOutput(); err == nil {
-				lines := strings.Split(string(out), "\n")
-				if len(lines) > 0 {
-					line := strings.TrimSpace(lines[0])
-					if idx := strings.Index(line, "\""); idx != -1 {
-						end := strings.LastIndex(line, "\"")
-						if end > idx {
-							installedVer = line[idx+1 : end]
-						}
-					}
-					if installedVer == "" {
-						installedVer = line
-					}
-				}
+				installedVer = parseJavaVersionOutput(string(out))
 			}
-			if entries, err := os.ReadDir("/usr/lib/jvm"); err == nil {
+			if entries, err := os.ReadDir(defaultJavaJVMDir); err == nil {
 				var jdks []string
 				for _, e := range entries {
 					if e.IsDir() && strings.HasPrefix(e.Name(), "java-") {
@@ -629,21 +848,19 @@ func (inst *Installer) GetToolchainStatusesLocale(ctx context.Context, forceRefr
 				}
 			}
 		}
-		latestVer := latestMap["java"]
-		if latestVer == "" {
-			latestVer = "-"
-		}
+		latestVer := resolveBranchLatest(latestMap, "java", installedVer)
 		items[3] = ToolchainStatus{
-			ID:               "java",
-			Name:             i18n.Pick(loc, "☕ OpenJDK Java (Multi-version JDK)", "☕ OpenJDK Java (JDK Multi-versi)"),
-			Category:         "JVM & Enterprise",
-			Description:      i18n.Pick(loc, "Multi-version OpenJDK Java Development Kit (JDK 17, 21 LTS, and 25).", "Java Development Kit OpenJDK multi-versi (JDK 17, 21 LTS, dan 25)."),
-			Installed:        installed,
-			InstalledVersion: installedVer,
-			ExtraInfo:        extra,
-			LatestVersion:    latestVer,
-			HasUpdate:        installed && hasNewerVersion(installedVer, latestVer),
-			InstallComponent: "java",
+			ID:                "java",
+			Name:              i18n.Pick(loc, "☕ OpenJDK Java (Multi-version JDK)", "☕ OpenJDK Java (JDK Multi-versi)"),
+			Category:          "JVM & Enterprise",
+			Description:       i18n.Pick(loc, "Multi-version OpenJDK Java Development Kit (JDK 17, 21 LTS, and 25).", "Java Development Kit OpenJDK multi-versi (JDK 17, 21 LTS, dan 25)."),
+			Installed:         installed,
+			InstalledVersion:  installedVer,
+			ExtraInfo:         extra,
+			LatestVersion:     latestVer,
+			HasUpdate:         installed && hasNewerVersion(installedVer, latestVer),
+			InstallComponent:  "java",
+			AvailableVersions: mergeVersionMajorsDesc(scanInstalledJavaMajors(defaultJavaJVMDir), "25", "21", "17"),
 		}
 	}()
 

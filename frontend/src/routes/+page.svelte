@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as Alert from '#lib/components/ui/alert/index.js';
+	import * as NativeSelect from '#lib/components/ui/native-select/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Progress } from '#lib/components/ui/progress/index.js';
@@ -44,6 +45,7 @@
 
 	let refreshingServices = $state(false);
 	let servicePending = $state<Record<string, boolean>>({});
+	let selectedServiceVersions = $state<Record<string, string>>({});
 	let updaterStatus = $state<UpdaterStatus | null>(null);
 	let checkingSelfUpdate = $state(false);
 	let applyingUpdate = $state(false);
@@ -728,6 +730,11 @@
 			<div class="grid gap-3 sm:gap-4 md:grid-cols-2 xl:grid-cols-3">
 				{#each st.services as svc (svc.name)}
 					{@const busy = Boolean(servicePending[svc.name])}
+					{@const targetVersion =
+						selectedServiceVersions[svc.name]?.trim() ||
+						svc.default_version ||
+						svc.available_versions?.[0] ||
+						''}
 					<Card.Root class="flex flex-col justify-between">
 						<Card.Header>
 							<div class="flex items-start justify-between gap-3">
@@ -776,6 +783,34 @@
 										{svc.latest_version || svc.version || '-'}
 									</span>
 								</div>
+								{#if !svc.installed && svc.available_versions?.length}
+									<Separator />
+									<div class="flex items-center justify-between gap-2">
+										<span class="text-muted-foreground">{t('dashboard.services.targetVersion')}</span>
+										<NativeSelect.Root
+											size="sm"
+											class="w-32 font-mono text-xs"
+											aria-label={t('dashboard.services.targetVersionAria', {
+												name: svc.display_name.split(' (')[0]
+											})}
+											value={targetVersion}
+											onchange={(e) => {
+												selectedServiceVersions = {
+													...selectedServiceVersions,
+													[svc.name]: e.currentTarget.value
+												};
+											}}
+										>
+											{#each svc.available_versions as ver (ver)}
+												<NativeSelect.Option value={ver}>
+													{ver === svc.default_version
+														? t('dashboard.services.defaultOption', { version: ver })
+														: ver}
+												</NativeSelect.Option>
+											{/each}
+										</NativeSelect.Root>
+									</div>
+								{/if}
 								{#if svc.installed && svc.config_preset}
 									<Separator />
 									<div class="flex items-center justify-between gap-2">
@@ -820,10 +855,21 @@
 									<Button
 										size="sm"
 										class="w-full"
-										onclick={() => cp.triggerInstall(svc.install_component || svc.name)}
+										onclick={() =>
+											cp.triggerInstall(
+												svc.install_component || svc.name,
+												targetVersion || undefined
+											)}
 									>
 										<DownloadIcon data-icon="inline-start" />
-										{t('dashboard.services.installService', { name: svc.display_name.split(' (')[0] })}
+										{targetVersion
+											? t('dashboard.services.installServiceVersion', {
+													name: svc.display_name.split(' (')[0],
+													version: targetVersion
+												})
+											: t('dashboard.services.installService', {
+													name: svc.display_name.split(' (')[0]
+												})}
 									</Button>
 								{/if}
 							{:else if svc.is_remote}
@@ -845,7 +891,11 @@
 								{#if svc.has_update}
 									<Button
 										size="sm"
-										onclick={() => cp.triggerInstall(svc.install_component || svc.name)}
+										onclick={() =>
+											cp.triggerInstall(
+												svc.install_component || svc.name,
+												svc.default_version || undefined
+											)}
 									>
 										<ArrowUpCircleIcon data-icon="inline-start" />
 										{t('dashboard.services.updateTo', { version: svc.latest_version ?? '' })}

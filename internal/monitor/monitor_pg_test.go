@@ -1,6 +1,11 @@
 package monitor
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
 
 func TestParsePostgresMajorFromVersion(t *testing.T) {
 	cases := []struct {
@@ -112,4 +117,47 @@ func TestResolveActivePostgresMajorFromProbes(t *testing.T) {
 			t.Fatalf("got %q, want 16", got)
 		}
 	})
+}
+
+func TestAvailableMultiVersionServiceCandidates(t *testing.T) {
+	tmp := t.TempDir()
+	etcPHP := filepath.Join(tmp, "etc", "php")
+	etcPG := filepath.Join(tmp, "etc", "postgresql")
+	usrDir := filepath.Join(tmp, "usr")
+	for _, dir := range []string{
+		filepath.Join(etcPHP, "8.3"),
+		filepath.Join(etcPHP, "8.5"),
+		filepath.Join(etcPG, "16"),
+		filepath.Join(usrDir, "pgsql-19"),
+	} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+
+	gotPHP := availablePHPVersions(etcPHP)
+	wantPHP := []string{"8.5", "8.4", "8.3", "8.2", "8.1"}
+	if !reflect.DeepEqual(gotPHP, wantPHP) {
+		t.Fatalf("availablePHPVersions = %v, want %v", gotPHP, wantPHP)
+	}
+
+	gotPG := availablePostgresVersions(etcPG, usrDir)
+	wantPG := []string{"19", "18", "17", "16"}
+	if !reflect.DeepEqual(gotPG, wantPG) {
+		t.Fatalf("availablePostgresVersions = %v, want %v", gotPG, wantPG)
+	}
+
+	statuses := getServiceStatuses()
+	byName := make(map[string]ServiceStatus, len(statuses))
+	for _, s := range statuses {
+		byName[s.Name] = s
+	}
+	phpSt := byName["php-fpm"]
+	if phpSt.DefaultVersion == "" || len(phpSt.AvailableVersions) < 4 {
+		t.Fatalf("expected php-fpm DefaultVersion and AvailableVersions, got %+v", phpSt)
+	}
+	pgSt := byName["postgresql"]
+	if pgSt.DefaultVersion == "" || len(pgSt.AvailableVersions) < 3 {
+		t.Fatalf("expected postgresql DefaultVersion and AvailableVersions, got %+v", pgSt)
+	}
 }

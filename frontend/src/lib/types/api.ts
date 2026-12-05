@@ -13,6 +13,8 @@ export interface ServiceStatus {
 	has_update: boolean;
 	install_component?: string;
 	config_preset?: string;
+	default_version?: string;
+	available_versions?: string[];
 }
 
 export interface CPUCoreUsage {

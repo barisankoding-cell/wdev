@@ -573,6 +573,7 @@ func (inst *Installer) InstallNode(ctx context.Context, cb LogCallback, ver stri
 		return err
 	}
 	inst.ensureWdevProfileEnv(ctx, cb)
+	InvalidateToolchainCacheFor("node", "")
 
 	cb(fmt.Sprintf("✓ Node.js v%s & pnpm berhasil dipasang di /usr/local/bin", fullVer))
 	return nil
@@ -899,6 +900,7 @@ func (inst *Installer) InstallJava(ctx context.Context, cb LogCallback, ver stri
 		fmt.Sprintf("java-%s-openjdk-devel", ver),
 		fmt.Sprintf("java-%s-openjdk-headless", ver),
 	)
+	InvalidateToolchainCacheFor("java", "")
 
 	cb(fmt.Sprintf("✓ OpenJDK %s (Temurin %s) berhasil dipasang di %s", ver, jdkVer, targetDir))
 	return nil
@@ -2151,7 +2153,11 @@ func (inst *Installer) CheckUpdates(ctx context.Context, cb LogCallback) error {
 
 	// 2. Node.js
 	nodeInst := "-"
-	if out, err := exec.CommandContext(ctx, "node", "-v").CombinedOutput(); err == nil {
+	nodeBin := findTool("node")
+	if nodeBin == "" {
+		nodeBin = "node"
+	}
+	if out, err := exec.CommandContext(ctx, nodeBin, "-v").CombinedOutput(); err == nil {
 		nodeInst = strings.TrimSpace(string(out))
 	}
 	nodeLatest := "-"
@@ -2232,14 +2238,15 @@ func (inst *Installer) CheckUpdates(ctx context.Context, cb LogCallback) error {
 	// 4b. OpenJDK Java (Eclipse Adoptium)
 	javaInst := "-"
 	javaMajor := "21"
-	if out, err := exec.CommandContext(ctx, "java", "-version").CombinedOutput(); err == nil {
-		firstLine := strings.Split(string(out), "\n")[0]
-		if start := strings.Index(firstLine, "\""); start != -1 {
-			if end := strings.LastIndex(firstLine, "\""); end > start {
-				javaInst = firstLine[start+1 : end]
-				if m := strings.Split(javaInst, ".")[0]; m != "" {
-					javaMajor = m
-				}
+	javaBin := findTool("java")
+	if javaBin == "" {
+		javaBin = "java"
+	}
+	if out, err := exec.CommandContext(ctx, javaBin, "-version").CombinedOutput(); err == nil {
+		if ver := parseJavaVersionOutput(string(out)); ver != "" {
+			javaInst = ver
+			if m := majorVersionToken(ver); m != "" {
+				javaMajor = m
 			}
 		}
 	}

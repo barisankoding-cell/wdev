@@ -57,7 +57,11 @@ func (m *Manager) GetAll() map[string]RuntimeInfo {
 func (m *Manager) GetNodeInfo() RuntimeInfo {
 	active := "None"
 	activeMajor := ""
-	if out, err := exec.Command("node", "-v").Output(); err == nil {
+	nodeBin := installer.FindNodeBinary()
+	if nodeBin == "" {
+		nodeBin = "node"
+	}
+	if out, err := exec.Command(nodeBin, "-v").Output(); err == nil {
 		active = strings.TrimSpace(string(out))
 		clean := strings.TrimPrefix(active, "v")
 		parts := strings.Split(clean, ".")
@@ -103,40 +107,21 @@ func (m *Manager) GetNodeInfo() RuntimeInfo {
 
 func (m *Manager) SwitchNode(ver string) error {
 	nodeBase := "/usr/local/lib/nodejs"
-	entries, err := os.ReadDir(nodeBase)
-	if err != nil {
+	if _, err := os.ReadDir(nodeBase); err != nil {
 		return fmt.Errorf("direktori %s tidak ditemukan: %w", nodeBase, err)
 	}
 
 	cleanVer := strings.TrimPrefix(strings.TrimSpace(ver), "v")
-	var targetDir string
-	for _, e := range entries {
-		name := e.Name()
-		if strings.HasPrefix(name, "node-v"+cleanVer) ||
-			strings.Contains(name, "node-v"+cleanVer+".") ||
-			strings.Contains(name, "node-v"+cleanVer+"-") {
-			targetDir = filepath.Join(nodeBase, name)
-			break
-		}
-	}
-
-	if targetDir == "" {
-		for _, e := range entries {
-			if e.Name() == "v"+cleanVer || e.Name() == cleanVer {
-				if resolved, err := filepath.EvalSymlinks(filepath.Join(nodeBase, e.Name())); err == nil {
-					targetDir = resolved
-					break
-				}
-			}
-		}
-	}
-
+	targetDir := installer.FindNodeInstallDir(nodeBase, cleanVer)
 	if targetDir == "" {
 		return fmt.Errorf("versi Node.js %s belum terpasang di %s", ver, nodeBase)
 	}
 
-	_ = os.Remove(filepath.Join(nodeBase, "current"))
-	_ = os.Symlink(targetDir, filepath.Join(nodeBase, "current"))
+	currentLink := filepath.Join(nodeBase, "current")
+	_ = os.Remove(currentLink)
+	if err := os.Symlink(targetDir, currentLink); err != nil {
+		return fmt.Errorf("gagal memperbarui symlink %s: %w", currentLink, err)
+	}
 
 	bins := []string{"node", "npm", "npx", "corepack"}
 	for _, b := range bins {
@@ -144,7 +129,9 @@ func (m *Manager) SwitchNode(ver string) error {
 		dst := filepath.Join("/usr/local/bin", b)
 		if _, err := os.Stat(src); err == nil {
 			_ = os.Remove(dst)
-			_ = os.Symlink(src, dst)
+			if err := os.Symlink(src, dst); err != nil && b == "node" {
+				return fmt.Errorf("gagal memperbarui symlink %s: %w", dst, err)
+			}
 		}
 	}
 	for _, b := range []string{"pnpm", "pnpx"} {
@@ -156,6 +143,7 @@ func (m *Manager) SwitchNode(ver string) error {
 		}
 	}
 
+	installer.InvalidateToolchainCacheFor("node", installer.ActiveNodeMajor())
 	return nil
 }
 
@@ -494,6 +482,7 @@ func (m *Manager) SwitchJava(ver string) error {
 		_ = jcmd.Run()
 	}
 
+	installer.InvalidateToolchainCacheFor("java", cleanVer)
 	return nil
 }
 

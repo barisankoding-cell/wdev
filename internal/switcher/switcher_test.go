@@ -97,3 +97,17 @@ func TestGetSDKManagerInfoStateAndInstalledVersions(t *testing.T) {
 		t.Fatalf("unexpected info with state 35: %+v", info35)
 	}
 }
+
+func TestGetNodeInfoAndMissingVersionError(t *testing.T) {
+	mgr := New()
+	info := mgr.GetNodeInfo()
+	if info.Name != "Node.js" {
+		t.Fatalf("Name = %q, want Node.js", info.Name)
+	}
+	if len(info.AvailableVersions) < 3 {
+		t.Fatalf("expected default node available versions, got %v", info.AvailableVersions)
+	}
+	if err := mgr.SwitchNode("999"); err == nil {
+		t.Fatal("expected error when switching to non-existent Node.js version")
+	}
+}

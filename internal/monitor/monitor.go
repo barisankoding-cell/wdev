@@ -76,20 +76,22 @@ type CPUCoreUsage struct {
 }
 
 type ServiceStatus struct {
-	Name             string `json:"name"`
-	DisplayName      string `json:"display_name"`
-	Category         string `json:"category"`
-	Active           bool   `json:"active"`
-	Starting         bool   `json:"starting,omitempty"`
-	StatusText       string `json:"status_text"`
-	Version          string `json:"version,omitempty"`
-	Port             string `json:"port,omitempty"`
-	IsRemote         bool   `json:"is_remote,omitempty"`
-	Installed        bool   `json:"installed"`
-	LatestVersion    string `json:"latest_version,omitempty"`
-	HasUpdate        bool   `json:"has_update"`
-	InstallComponent string `json:"install_component,omitempty"`
-	ConfigPreset     string `json:"config_preset,omitempty"`
+	Name              string   `json:"name"`
+	DisplayName       string   `json:"display_name"`
+	Category          string   `json:"category"`
+	Active            bool     `json:"active"`
+	Starting          bool     `json:"starting,omitempty"`
+	StatusText        string   `json:"status_text"`
+	Version           string   `json:"version,omitempty"`
+	Port              string   `json:"port,omitempty"`
+	IsRemote          bool     `json:"is_remote,omitempty"`
+	Installed         bool     `json:"installed"`
+	LatestVersion     string   `json:"latest_version,omitempty"`
+	HasUpdate         bool     `json:"has_update"`
+	InstallComponent  string   `json:"install_component,omitempty"`
+	ConfigPreset      string   `json:"config_preset,omitempty"`
+	DefaultVersion    string   `json:"default_version,omitempty"`
+	AvailableVersions []string `json:"available_versions,omitempty"`
 }
 
 type serviceVersionCache struct {
@@ -1013,12 +1015,16 @@ func fetchCoreLatestVersions(ctx context.Context) map[string]string {
 		defer wg.Done()
 		pgMajor := GetActivePostgresMajor()
 		pgPkg := fmt.Sprintf("postgresql-%s", pgMajor)
+		phpPkg := "php8.4"
+		if activePHP := GetActivePHPMajorMinor(); activePHP != "" {
+			phpPkg = "php" + activePHP
+		}
 		if _, err := exec.LookPath("apt-cache"); err == nil {
-			cands := getAptCandidates(ctx, "nginx", "php8.4", pgPkg, "redis", "redis-server", "netbird")
+			cands := getAptCandidates(ctx, "nginx", phpPkg, pgPkg, "redis", "redis-server", "netbird")
 			if c, ok := cands["nginx"]; ok && c != "-" {
 				setVal("nginx", c)
 			}
-			if c, ok := cands["php8.4"]; ok && c != "-" {
+			if c, ok := cands[phpPkg]; ok && c != "-" {
 				setVal("php-fpm", c)
 			}
 			if c, ok := cands[pgPkg]; ok && c != "-" {
@@ -1202,36 +1208,7 @@ func getServiceStatuses() []ServiceStatus {
 	})
 
 	// 2. PHP-FPM (check multiple versions + Fedora/RHEL php-fpm.service)
-	phpActive := false
-	phpStarting := false
-	phpVerActive := ""
-	for _, v := range []string{"8.4", "8.3", "8.2", "8.1"} {
-		a, s := systemdServiceState("php" + v + "-fpm")
-		if a {
-			phpActive = true
-			phpStarting = false
-			phpVerActive = v
-			break
-		}
-		if s {
-			phpStarting = true
-			if phpVerActive == "" {
-				phpVerActive = v
-			}
-		}
-	}
-	if !phpActive {
-		a, s := systemdServiceState("php-fpm")
-		if a {
-			phpActive = true
-			phpStarting = false
-			if out := runCmdStdout("php", "-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"); out != "" {
-				phpVerActive = parsePHPMajorMinor(out)
-			}
-		} else if s {
-			phpStarting = true
-		}
-	}
+	phpActive, phpStarting, phpVerActive := detectPHPFPMState()
 	phpDisplayName := "PHP-FPM"
 	if phpVerActive != "" {
 		phpDisplayName = fmt.Sprintf("PHP-FPM (%s)", phpVerActive)
@@ -1242,19 +1219,25 @@ func getServiceStatuses() []ServiceStatus {
 	if phpLatest == "" && phpVer != "" {
 		phpLatest = cleanVersion(phpVer)
 	}
+	phpDefault := phpVerActive
+	if phpDefault == "" {
+		phpDefault = "8.4"
+	}
 	list = append(list, ServiceStatus{
-		Name:             "php-fpm",
-		DisplayName:      phpDisplayName,
-		Category:         "Web Stack",
-		Active:           phpActive,
-		Starting:         phpStarting,
-		StatusText:       serviceStatusText(phpActive, phpStarting),
-		Version:          phpVer,
-		Port:             "Unix Socket",
-		Installed:        phpInstalled,
-		LatestVersion:    phpLatest,
-		HasUpdate:        phpInstalled && hasNewerVersion(phpVer, phpLatest),
-		InstallComponent: "php",
+		Name:              "php-fpm",
+		DisplayName:       phpDisplayName,
+		Category:          "Web Stack",
+		Active:            phpActive,
+		Starting:          phpStarting,
+		StatusText:        serviceStatusText(phpActive, phpStarting),
+		Version:           phpVer,
+		Port:              "Unix Socket",
+		Installed:         phpInstalled,
+		LatestVersion:     phpLatest,
+		HasUpdate:         phpInstalled && hasNewerVersion(phpVer, phpLatest),
+		InstallComponent:  "php",
+		DefaultVersion:    phpDefault,
+		AvailableVersions: availablePHPVersions("/etc/php"),
 	})
 
 	// 3. PostgreSQL
@@ -1278,19 +1261,27 @@ func getServiceStatuses() []ServiceStatus {
 	if pgLatest == "" && pgVer != "" {
 		pgLatest = cleanVersion(pgVer)
 	}
+	pgDefault := "16"
+	if pgInstalled {
+		if activePG := GetActivePostgresMajor(); activePG != "" {
+			pgDefault = activePG
+		}
+	}
 	list = append(list, ServiceStatus{
-		Name:             "postgresql",
-		DisplayName:      "PostgreSQL Database",
-		Category:         "Database",
-		Active:           pgActive,
-		Starting:         pgStarting,
-		StatusText:       serviceStatusText(pgActive, pgStarting),
-		Version:          pgVer,
-		Port:             "5432",
-		Installed:        pgInstalled,
-		LatestVersion:    pgLatest,
-		HasUpdate:        pgInstalled && hasNewerVersion(pgVer, pgLatest),
-		InstallComponent: "postgres",
+		Name:              "postgresql",
+		DisplayName:       "PostgreSQL Database",
+		Category:          "Database",
+		Active:            pgActive,
+		Starting:          pgStarting,
+		StatusText:        serviceStatusText(pgActive, pgStarting),
+		Version:           pgVer,
+		Port:              "5432",
+		Installed:         pgInstalled,
+		LatestVersion:     pgLatest,
+		HasUpdate:         pgInstalled && hasNewerVersion(pgVer, pgLatest),
+		InstallComponent:  "postgres",
+		DefaultVersion:    pgDefault,
+		AvailableVersions: availablePostgresVersions("/etc/postgresql", "/usr"),
 	})
 
 	// 4. Redis / Valkey
@@ -1594,6 +1585,106 @@ func getPHPFPMVersion(activeVer string) string {
 }
 
 var supportedPostgresMajors = []string{"19", "18", "17", "16", "15", "14"}
+
+func detectPHPFPMState() (active, starting bool, ver string) {
+	for _, v := range []string{"8.4", "8.3", "8.2", "8.1"} {
+		a, s := systemdServiceState("php" + v + "-fpm")
+		if a {
+			return true, false, v
+		}
+		if s {
+			starting = true
+			if ver == "" {
+				ver = v
+			}
+		}
+	}
+	a, s := systemdServiceState("php-fpm")
+	if a {
+		if out := runCmdStdout("php", "-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"); out != "" {
+			ver = parsePHPMajorMinor(out)
+		}
+		return true, false, ver
+	}
+	if s {
+		starting = true
+	}
+	return false, starting, ver
+}
+
+// GetActivePHPMajorMinor mengembalikan versi mayor.minor PHP yang sedang aktif (mis. "8.4"), atau "".
+func GetActivePHPMajorMinor() string {
+	_, _, ver := detectPHPFPMState()
+	if ver != "" {
+		return ver
+	}
+	if out := runCmdStdout("php", "-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"); out != "" {
+		return parsePHPMajorMinor(out)
+	}
+	return ""
+}
+
+func mergeVersionsDesc(candidates []string, defaults ...string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" || seen[v] {
+			return
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	for _, v := range candidates {
+		add(v)
+	}
+	for _, v := range defaults {
+		add(v)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return compareVersions(out[i], out[j]) > 0
+	})
+	return out
+}
+
+func availablePHPVersions(etcPHPDir string) []string {
+	var extra []string
+	if entries, err := os.ReadDir(etcPHPDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() && (strings.HasPrefix(e.Name(), "8.") || strings.HasPrefix(e.Name(), "7.")) {
+				extra = append(extra, e.Name())
+			}
+		}
+	}
+	return mergeVersionsDesc(extra, "8.4", "8.3", "8.2", "8.1")
+}
+
+func availablePostgresVersions(etcPGDir, usrDir string) []string {
+	var extra []string
+	addIfMajor := func(v string) {
+		for _, sup := range supportedPostgresMajors {
+			if v == sup {
+				extra = append(extra, v)
+				return
+			}
+		}
+	}
+	if entries, err := os.ReadDir(etcPGDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				addIfMajor(e.Name())
+			}
+		}
+	}
+	if entries, err := os.ReadDir(usrDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() && strings.HasPrefix(e.Name(), "pgsql-") {
+				addIfMajor(strings.TrimPrefix(e.Name(), "pgsql-"))
+			}
+		}
+	}
+	return mergeVersionsDesc(extra, "18", "17", "16")
+}
 
 func parsePostgresMajorFromVersion(out string) string {
 	parts := strings.Fields(strings.TrimSpace(out))

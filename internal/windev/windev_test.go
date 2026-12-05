@@ -261,6 +261,18 @@ func TestGetSwitchersDefaultsAndMultiVersionSwitching(t *testing.T) {
 		}
 	}
 
+	services := eng.collectServiceStatuses()
+	svcMap := make(map[string]ServiceStatus, len(services))
+	for _, svc := range services {
+		svcMap[svc.Name] = svc
+	}
+	if phpSvc := svcMap["php-fpm"]; phpSvc.DefaultVersion != "8.4" || len(phpSvc.AvailableVersions) < 4 {
+		t.Fatalf("unexpected windev php-fpm service version metadata: %+v", phpSvc)
+	}
+	if pgSvc := svcMap["postgresql"]; pgSvc.DefaultVersion != "17" || len(pgSvc.AvailableVersions) < 4 {
+		t.Fatalf("unexpected windev postgresql service version metadata: %+v", pgSvc)
+	}
+
 	// Simulate two local Go versions and verify junction switching + prefix matching
 	go123 := filepath.Join(eng.paths.ToolsDir, "go", "1.23.6", "bin")
 	go124 := filepath.Join(eng.paths.ToolsDir, "go", "1.24.2", "bin")

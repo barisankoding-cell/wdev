@@ -269,6 +269,31 @@ func TestBatchInstallValidationAndOrdering(t *testing.T) {
 		t.Fatalf("expected normalized node version 22.14.0, got comp=%q ver=%q err=%q", comp, normVer, normErr)
 	}
 
+	// 3c. resolveInstallTask node/java tanpa versi mengikuti mayor aktif (tidak downgrade ke 22 saat 24 aktif)
+	wantNodeVer := installer.ActiveNodeMajor()
+	if wantNodeVer == "" {
+		wantNodeVer = "22"
+	}
+	if taskName, _, ok := srv.resolveInstallTask("node", ""); !ok || taskName != "Node.js LTS ("+wantNodeVer+")" {
+		t.Fatalf("resolveInstallTask(node, empty) = (%q, %v), want %q", taskName, ok, "Node.js LTS ("+wantNodeVer+")")
+	}
+	if taskName, _, ok := srv.resolveInstallTask("node", "24"); !ok || taskName != "Node.js LTS (24)" {
+		t.Fatalf("resolveInstallTask(node, 24) = (%q, %v), want Node.js LTS (24)", taskName, ok)
+	}
+	wantJavaVer := installer.ActiveJavaMajor()
+	if wantJavaVer == "" {
+		wantJavaVer = "21"
+	}
+	if taskName, _, ok := srv.resolveInstallTask("java", ""); !ok || taskName != "OpenJDK Java "+wantJavaVer {
+		t.Fatalf("resolveInstallTask(java, empty) = (%q, %v), want %q", taskName, ok, "OpenJDK Java "+wantJavaVer)
+	}
+	if taskName, _, ok := srv.resolveInstallTask("postgres", "18"); !ok || taskName != "PostgreSQL Server (18)" {
+		t.Fatalf("resolveInstallTask(postgres, 18) = (%q, %v), want PostgreSQL Server (18)", taskName, ok)
+	}
+	if taskName, _, ok := srv.resolveInstallTask("php", "8.3"); !ok || taskName != "PHP & PHP-FPM (8.3)" {
+		t.Fatalf("resolveInstallTask(php, 8.3) = (%q, %v), want PHP & PHP-FPM (8.3)", taskName, ok)
+	}
+
 	// 4. HTTP POST /api/install menolak batch kosong, komponen asing, atau versi berbahaya
 	badBodies := []string{
 		`{}`,

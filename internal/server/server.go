@@ -1998,43 +1998,14 @@ func (s *Server) executeSwitchNode(ctx context.Context, cb func(string), ver str
 	cleanVer := strings.TrimPrefix(strings.TrimSpace(ver), "v")
 
 	nodeBase := "/usr/local/lib/nodejs"
-	entries, _ := os.ReadDir(nodeBase)
-
-	var targetDir string
-	for _, e := range entries {
-		name := e.Name()
-		if strings.HasPrefix(name, "node-v"+cleanVer) ||
-			strings.Contains(name, "node-v"+cleanVer+".") ||
-			strings.Contains(name, "node-v"+cleanVer+"-") {
-			targetDir = filepath.Join(nodeBase, name)
-			break
-		}
-	}
-
-	if targetDir == "" {
-		for _, e := range entries {
-			if e.Name() == "v"+cleanVer || e.Name() == cleanVer {
-				if resolved, err := filepath.EvalSymlinks(filepath.Join(nodeBase, e.Name())); err == nil {
-					targetDir = resolved
-					break
-				}
-			}
-		}
-	}
+	targetDir := installer.FindNodeInstallDir(nodeBase, cleanVer)
 
 	if targetDir == "" {
 		cb(fmt.Sprintf("[INFO] Node.js v%s belum terpasang di %s. Mengunduh dan memasang otomatis...", cleanVer, nodeBase))
 		if err := s.installer.InstallNode(ctx, cb, cleanVer); err != nil {
 			return fmt.Errorf("gagal memasang Node.js v%s: %w", cleanVer, err)
 		}
-		entries, _ = os.ReadDir(nodeBase)
-		for _, e := range entries {
-			name := e.Name()
-			if strings.HasPrefix(name, "node-v"+cleanVer) {
-				targetDir = filepath.Join(nodeBase, name)
-				break
-			}
-		}
+		targetDir = installer.FindNodeInstallDir(nodeBase, cleanVer)
 	}
 
 	if targetDir == "" {
@@ -2042,7 +2013,10 @@ func (s *Server) executeSwitchNode(ctx context.Context, cb func(string), ver str
 	}
 
 	cb(fmt.Sprintf("[1/3] Mengarahkan direktori aktif: %s", targetDir))
-	_ = s.installer.RunCmd(ctx, cb, "ln", "-sfn", targetDir, filepath.Join(nodeBase, "current"))
+	currentLink := filepath.Join(nodeBase, "current")
+	if err := s.installer.RunCmd(ctx, cb, "ln", "-sfn", targetDir, currentLink); err != nil {
+		return fmt.Errorf("gagal memperbarui symlink %s: %w", currentLink, err)
+	}
 
 	cb("[2/3] Memperbarui tautan simbolik binary (node, npm, npx, corepack)...")
 	bins := []string{"node", "npm", "npx", "corepack"}
@@ -2051,12 +2025,26 @@ func (s *Server) executeSwitchNode(ctx context.Context, cb func(string), ver str
 		dst := filepath.Join("/usr/local/bin", b)
 		if _, err := os.Stat(src); err == nil {
 			_ = s.installer.RunCmd(ctx, cb, "rm", "-f", dst)
+			if err := s.installer.RunCmd(ctx, cb, "ln", "-sfn", src, dst); err != nil && b == "node" {
+				return fmt.Errorf("gagal memperbarui symlink %s: %w", dst, err)
+			}
+		}
+	}
+	for _, b := range []string{"pnpm", "pnpx"} {
+		src := filepath.Join(nodeBase, "pnpm", "bin", b)
+		dst := filepath.Join("/usr/local/bin", b)
+		if _, err := os.Stat(src); err == nil {
+			_ = s.installer.RunCmd(ctx, cb, "rm", "-f", dst)
 			_ = s.installer.RunCmd(ctx, cb, "ln", "-sfn", src, dst)
 		}
 	}
 
 	cb("[3/3] Memverifikasi versi aktif...")
-	out, err := exec.CommandContext(ctx, "node", "-v").CombinedOutput()
+	nodeBin := installer.FindNodeBinary()
+	if nodeBin == "" {
+		nodeBin = "node"
+	}
+	out, err := exec.CommandContext(ctx, nodeBin, "-v").CombinedOutput()
 	activeNode := strings.TrimSpace(string(out))
 	if err == nil {
 		cb(fmt.Sprintf("✓ Node.js aktif: %s", activeNode))
@@ -2068,6 +2056,7 @@ func (s *Server) executeSwitchNode(ctx context.Context, cb func(string), ver str
 		cb(fmt.Sprintf("✓ NPM aktif: v%s", strings.TrimSpace(string(npmOut))))
 	}
 
+	installer.InvalidateToolchainCacheFor("node", installer.ActiveNodeMajor())
 	cb(fmt.Sprintf("✓ [SELESAI] Pengalihan ke Node.js %s berhasil.", activeNode))
 	return nil
 }
@@ -2166,7 +2155,9 @@ func (s *Server) executeSwitchJava(ctx context.Context, cb func(string), ver str
 	}
 
 	cb(fmt.Sprintf("[1/2] Mengalihkan update-alternatives java ke: %s", targetBin))
-	_ = s.installer.RunCmd(ctx, cb, "update-alternatives", "--set", "java", targetBin)
+	if err := s.installer.RunCmd(ctx, cb, "update-alternatives", "--set", "java", targetBin); err != nil {
+		return fmt.Errorf("gagal mengalihkan java: %w", err)
+	}
 
 	javacBin := filepath.Join(filepath.Dir(targetBin), "javac")
 	if _, err := os.Stat(javacBin); err == nil {
@@ -2180,6 +2171,7 @@ func (s *Server) executeSwitchJava(ctx context.Context, cb func(string), ver str
 		cb(fmt.Sprintf("✓ Java aktif: %s", firstLine))
 	}
 
+	installer.InvalidateToolchainCacheFor("java", cleanVer)
 	cb(fmt.Sprintf("✓ [SELESAI] Pengalihan ke Java %s berhasil.", cleanVer))
 	return nil
 }
@@ -3483,6 +3475,9 @@ func (s *Server) resolveInstallTask(component, reqVersion string) (taskName stri
 	case "node":
 		ver := reqVersion
 		if ver == "" {
+			ver = installer.ActiveNodeMajor()
+		}
+		if ver == "" {
 			ver = "22"
 		}
 		taskName = "Node.js LTS (" + ver + ")"
@@ -3501,6 +3496,9 @@ func (s *Server) resolveInstallTask(component, reqVersion string) (taskName stri
 		}
 	case "java":
 		ver := reqVersion
+		if ver == "" {
+			ver = installer.ActiveJavaMajor()
+		}
 		if ver == "" {
 			ver = "21"
 		}
@@ -3536,14 +3534,14 @@ func (s *Server) resolveInstallTask(component, reqVersion string) (taskName stri
 		}
 	case "postgres":
 		ver := reqVersion
-		taskName = "PostgreSQL Server"
+		if ver == "" {
+			ver = monitor.GetActivePostgresMajor()
+		}
+		if ver == "" {
+			ver = "16"
+		}
+		taskName = "PostgreSQL Server (" + ver + ")"
 		fn = func(ctx context.Context, cb func(string)) error {
-			if ver == "" {
-				ver = monitor.GetActivePostgresMajor()
-			}
-			if ver == "" {
-				ver = "16"
-			}
 			return s.installer.InstallPostgres(ctx, cb, ver)
 		}
 	case "redis":
@@ -3562,6 +3560,9 @@ func (s *Server) resolveInstallTask(component, reqVersion string) (taskName stri
 		}
 	case "php":
 		ver := reqVersion
+		if ver == "" {
+			ver = monitor.GetActivePHPMajorMinor()
+		}
 		if ver == "" {
 			ver = "8.4"
 		}
