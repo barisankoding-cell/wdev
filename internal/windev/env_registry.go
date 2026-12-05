@@ -256,12 +256,17 @@ func desiredUserEnvVars(paths *Paths) [][2]string {
 }
 
 func desiredUserPathDirs(paths *Paths) []string {
+	gitBin := filepath.Join(paths.ToolsDir, "git", "cmd")
+	if !dirExists(gitBin) {
+		gitBin = filepath.Join(paths.ToolsDir, "git", "bin")
+	}
 	goBin := filepath.Join(paths.ToolsDir, "go", "current", "bin")
 	if !dirExists(goBin) {
 		goBin = filepath.Join(paths.ToolsDir, "go", "bin")
 	}
 	candidates := []string{
 		paths.BinDir,
+		gitBin,
 		goBin,
 		filepath.Join(paths.ToolsDir, "node", "current"),
 		filepath.Join(paths.ToolsDir, "php", "current"),

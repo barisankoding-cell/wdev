@@ -35,6 +35,7 @@ type Engine struct {
 	startingMu      sync.Mutex
 	startingSvc     map[string]bool
 	skipUserEnvSync bool
+	installGitFn    func(ctx context.Context, cb LogCallback, ver string) error
 }
 
 // NewEngine initializes the Windows developer engine and wires platform hooks into shared managers.

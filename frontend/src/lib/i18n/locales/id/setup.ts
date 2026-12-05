@@ -138,6 +138,7 @@ export const setupId: WidenStrings<typeof setupEn> = {
 	},
 	items: {
 		base: { label: 'Dependensi Dasar', description: 'Paket sistem esensial, build tools, curl, dan git.' },
+		git: { label: 'Git (MinGit)', description: 'Git CLI portabel & credential helper untuk Windows.' },
 		node: { label: 'Node.js LTS', description: 'Runtime JavaScript/TypeScript dengan npm dan pnpm.' },
 		go: { label: 'Golang', description: 'Compiler dan toolchain Go rilis stabil terbaru.' },
 		rust: { label: 'Rust Toolchain & Mold', description: 'Rustup, Cargo, dan linker Mold berkecepatan tinggi.' },

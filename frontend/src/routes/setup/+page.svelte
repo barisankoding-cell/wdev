@@ -107,6 +107,12 @@
 					description: t('setup.items.base.description')
 				},
 				{
+					component: 'git',
+					label: t('setup.items.git.label'),
+					description: t('setup.items.git.description'),
+					winDevOnly: true
+				},
+				{
 					component: 'node',
 					label: t('setup.items.node.label'),
 					description: t('setup.items.node.description'),
@@ -358,6 +364,7 @@
 	});
 
 	const winDevSupported = new Set([
+		'git',
 		'node',
 		'go',
 		'rust',
@@ -411,7 +418,12 @@
 	const installPresets = $derived<InstallPreset[]>(
 		(presetsByMode[activeMode] ?? presetsByMode.local).map((p) =>
 			cp.isWinDev
-				? { ...p, components: p.components.filter((c) => winDevSupported.has(c)) }
+				? {
+						...p,
+						components: p.components
+							.map((c) => (c === 'base' ? 'git' : c))
+							.filter((c) => winDevSupported.has(c))
+					}
 				: p
 		)
 	);

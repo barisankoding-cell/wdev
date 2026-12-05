@@ -135,6 +135,7 @@ export const setupEn = {
 	},
 	items: {
 		base: { label: 'Base Dependencies', description: 'Essential system packages, build tools, curl, and git.' },
+		git: { label: 'Git (MinGit)', description: 'Portable Git CLI & credential helper for Windows.' },
 		node: { label: 'Node.js LTS', description: 'JavaScript/TypeScript runtime with npm and pnpm.' },
 		go: { label: 'Golang', description: 'Latest stable Go compiler and toolchain.' },
 		rust: { label: 'Rust Toolchain & Mold', description: 'Rustup, Cargo, and high-speed Mold linker.' },

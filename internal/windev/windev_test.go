@@ -1257,3 +1257,73 @@ func TestBuildAppRustNasmFallbackAndOverride(t *testing.T) {
 		t.Fatalf("did not expect NASM fallback/warning when nasm.exe is installed, got:\n%s", joinedPresent)
 	}
 }
+
+func TestInstallGitFromBaseURLAndFilenameResolution(t *testing.T) {
+	if got := constructMinGitFilename("v2.49.0.windows.1", "64-bit"); got != "MinGit-2.49.0-64-bit.zip" {
+		t.Fatalf("unexpected .windows.1 filename: %q", got)
+	}
+	if got := constructMinGitFilename("v2.56.1.windows.2", "64-bit"); got != "MinGit-2.56.1.2-64-bit.zip" {
+		t.Fatalf("unexpected .windows.2 filename: %q", got)
+	}
+	htmlSample := `<a href="/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-busybox-64-bit.zip">busybox</a><a href="/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip">standard</a>`
+	if got := parseMinGitAssetName(htmlSample, "64-bit"); got != "MinGit-2.56.1.2-64-bit.zip" {
+		t.Fatalf("expected standard MinGit zip over busybox, got %q", got)
+	}
+
+	eng := newTestEngine(t)
+	archSuffix := minGitArchSuffix()
+	assetName := "MinGit-2.56.1.2-" + archSuffix + ".zip"
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	for name, body := range map[string]string{
+		"cmd/git.exe":        "stub-git-cmd-exe",
+		"mingw64/bin/git.exe": "stub-git-mingw-exe",
+		"LICENSE.txt":        "GPL-2.0",
+	} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zipBytes := zipBuf.Bytes()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest":
+			http.Redirect(w, r, "/releases/tag/v2.56.1.windows.2", http.StatusFound)
+		case "/expanded_assets/v2.56.1.windows.2":
+			_, _ = w.Write([]byte(`<a href="/releases/download/v2.56.1.windows.2/` + assetName + `">` + assetName + `</a>`))
+		case "/download/v2.56.1.windows.2/" + assetName:
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(zipBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var logs []string
+	if err := eng.installGitFromBaseURL(t.Context(), func(line string) {
+		logs = append(logs, line)
+	}, "", srv.URL); err != nil {
+		t.Fatalf("installGitFromBaseURL failed: %v", err)
+	}
+
+	gitDst := filepath.Join(eng.paths.ToolsDir, "git", "cmd", "git.exe")
+	if got, err := os.ReadFile(gitDst); err != nil || string(got) != "stub-git-cmd-exe" {
+		t.Fatalf("expected installed git.exe at %s, got %q err=%v", gitDst, string(got), err)
+	}
+	if found := eng.paths.FindTool("git"); !strings.EqualFold(found, gitDst) {
+		t.Fatalf("expected FindTool(git) = %q, got %q", gitDst, found)
+	}
+	if joined := strings.Join(logs, "\n"); !strings.Contains(joined, "Git berhasil dipasang") {
+		t.Fatalf("expected Git install confirmation log, got:\n%s", joined)
+	}
+}

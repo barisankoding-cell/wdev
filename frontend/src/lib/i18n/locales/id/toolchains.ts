@@ -24,6 +24,7 @@ export const toolchainsId: WidenStrings<typeof toolchainsEn> = {
 	syncPathBtn: 'Sinkronkan PATH',
 	effectivePathOrder: 'Urutan PATH Login Shell Efektif:',
 	descriptions: {
+		git: 'Sistem kontrol versi Git dan credential helper (MinGit di Windows).',
 		rust: 'Toolchain compiler Rust modern dengan linker super cepat Mold dan compiler cache Sccache.',
 		go: 'Compiler dan toolchain bahasa Go resmi terbaru di /usr/local/go.',
 		node: 'Runtime JavaScript v8 modern LTS dengan package manager npm di /usr/local/lib/nodejs.',

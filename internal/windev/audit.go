@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"wdev/internal/config"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -66,7 +67,7 @@ var winManagedTools = []winManagedTool{
 	{Name: "nasm", Exes: []string{"nasm.exe", "ndisasm.exe"}, WingetIDs: []string{"NASM.NASM"}},
 	{Name: "java", Exes: []string{"java.exe", "javac.exe"}, WingetIDs: []string{"EclipseAdoptium.Temurin.21.JDK", "EclipseAdoptium.Temurin.17.JDK", "EclipseAdoptium.Temurin.25.JDK", "Oracle.JDK.21", "Microsoft.OpenJDK.21"}},
 	{Name: "bun", Exes: []string{"bun.exe"}, WingetIDs: []string{"Oven-sh.Bun"}},
-	{Name: "flutter", Exes: []string{"flutter.bat", "dart.exe"}},
+	{Name: "flutter", Exes: []string{"flutter.bat", "flutter", "dart.bat", "dart.exe"}},
 	{Name: "android-sdk", Exes: []string{"adb.exe", "sdkmanager.bat"}},
 	{Name: "nginx", Exes: []string{"nginx.exe"}},
 	{Name: "mkcert", Exes: []string{"mkcert.exe"}, WingetIDs: []string{"FiloSottile.mkcert"}},
@@ -135,6 +136,89 @@ func readRegistryEnvValue(root registry.Key, subkey, name string) string {
 		return ""
 	}
 	return strings.TrimSpace(v)
+}
+
+func expandWindowsEnvVars(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "%") {
+		return filepath.Clean(trimmed)
+	}
+	src, err := windows.UTF16PtrFromString(trimmed)
+	if err != nil {
+		return filepath.Clean(trimmed)
+	}
+	buf := make([]uint16, 4096)
+	n, err := windows.ExpandEnvironmentStrings(src, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 {
+		return filepath.Clean(trimmed)
+	}
+	if int(n) > len(buf) {
+		buf = make([]uint16, n)
+		n, err = windows.ExpandEnvironmentStrings(src, &buf[0], uint32(len(buf)))
+		if err != nil || n == 0 || int(n) > len(buf) {
+			return filepath.Clean(trimmed)
+		}
+	}
+	return filepath.Clean(windows.UTF16ToString(buf[:n]))
+}
+
+var listFixedDrivesFn = defaultListFixedDrives
+
+func defaultListFixedDrives() []string {
+	var drives []string
+	for c := 'C'; c <= 'Z'; c++ {
+		root := string(c) + `:\`
+		p16, err := windows.UTF16PtrFromString(root)
+		if err != nil {
+			continue
+		}
+		if windows.GetDriveType(p16) == windows.DRIVE_FIXED {
+			drives = append(drives, string(c)+":")
+		}
+	}
+	return drives
+}
+
+func findRelocatedFixedDriveDir(expanded string) string {
+	clean := filepath.Clean(strings.TrimSpace(expanded))
+	vol := filepath.VolumeName(clean)
+	if len(vol) != 2 || vol[1] != ':' {
+		return ""
+	}
+	// Only relocate when the original drive letter no longer exists on the machine.
+	if dirExists(vol + `\`) {
+		return ""
+	}
+	rest := strings.TrimPrefix(clean, vol)
+	if rest == "" || rest == `\` {
+		return ""
+	}
+	var matches []string
+	for _, drv := range listFixedDrivesFn() {
+		if strings.EqualFold(drv, vol) {
+			continue
+		}
+		cand := filepath.Clean(drv + rest)
+		if dirExists(cand) {
+			matches = append(matches, cand)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	return ""
+}
+
+func dirHasGitBinary(dir string) bool {
+	for _, exe := range []string{"git.exe", "git.cmd"} {
+		if fileExists(filepath.Join(dir, exe)) {
+			return true
+		}
+	}
+	return false
 }
 
 func collectRegistryPaths() (userEntries, sysEntries []string) {
@@ -396,44 +480,17 @@ func (e *Engine) auditToolchainWith(
 			}
 		}
 
-		// 5. Foreign, duplicate, & missing PATH entries in HKCU\Environment
-		seenPath := make(map[string]int)
+		// 5. Foreign, duplicate, dead, relocated, & missing PATH entries in HKCU\Environment and HKLM
+		findings = append(findings, e.auditPathEntries(userPath, "User", true)...)
+		findings = append(findings, e.auditPathEntries(sysPath, "System", config.IsRoot())...)
+
+		seenUserPath := make(map[string]bool)
 		for _, entry := range userPath {
-			clean := filepath.Clean(entry)
-			low := strings.ToLower(clean)
-			seenPath[low]++
-			if seenPath[low] == 2 {
-				findings = append(findings, AuditFinding{
-					Severity: AuditWarn,
-					Kind:     "path-dupe",
-					Tool:     "PATH",
-					Detail:   "duplikat entri di User PATH: " + clean,
-					Fixable:  true,
-					Paths:    []string{clean},
-				})
-			}
-			if isStaleTestTempPath(clean) {
-				findings = append(findings, AuditFinding{
-					Severity: AuditWarn,
-					Kind:     "path-stale-temp",
-					Tool:     "PATH",
-					Detail:   "entri User PATH mengarah ke direktori temp test yang sudah tidak ada: " + clean,
-					Fixable:  true,
-					Paths:    []string{clean},
-				})
-			} else if !e.paths.isCanonicalWdevPath(clean) && !isProtectedWindowsSystemPath(clean) && !isWindowsAppsAlias(clean) && dirHasManagedBinary(clean) {
-				findings = append(findings, AuditFinding{
-					Severity: AuditWarn,
-					Kind:     "path-foreign",
-					Tool:     "PATH",
-					Detail:   "entri User PATH mengarah ke toolchain luar wdev: " + clean,
-					Fixable:  true,
-					Paths:    []string{clean},
-				})
-			}
+			expanded := expandWindowsEnvVars(entry)
+			seenUserPath[strings.ToLower(expanded)] = true
 		}
 		for _, dp := range desiredUserPathDirs(e.paths) {
-			if seenPath[strings.ToLower(filepath.Clean(dp))] == 0 {
+			if !seenUserPath[strings.ToLower(filepath.Clean(dp))] {
 				findings = append(findings, AuditFinding{
 					Severity: AuditWarn,
 					Kind:     "path-missing",
@@ -461,6 +518,11 @@ func (e *Engine) auditToolchainWith(
 
 		// 7. Verify canonical Rust has canonical NASM available
 		if f := e.rustMissingNasmFinding(); f != nil {
+			findings = append(findings, *f)
+		}
+
+		// 8. Verify git.exe is available to prevent spawn C:\WINDOWS\System32\git ENOENT
+		if f := e.gitMissingFinding(userPath, sysPath); f != nil {
 			findings = append(findings, *f)
 		}
 	}
@@ -600,12 +662,18 @@ func (e *Engine) RepairToolchain(ctx context.Context, cb LogCallback, findings [
 		}
 	}
 
-	// 4. Clean HKCU\Environment (strip foreign/stale PATH entries + reset foreign env vars)
+	// 4. Clean HKCU\Environment & HKLM\Environment (strip foreign/stale/dead PATH entries, relocate moved drives, reset foreign env vars)
 	foreignPathSet := make(map[string]bool)
 	for _, f := range findings {
-		if f.Kind == "path-foreign" || f.Kind == "path-stale-temp" {
+		if f.Kind == "path-foreign" || f.Kind == "path-stale-temp" || f.Kind == "path-dead" {
 			for _, p := range f.Paths {
-				foreignPathSet[strings.ToLower(filepath.Clean(p))] = true
+				clean := filepath.Clean(strings.TrimSpace(p))
+				if clean != "" && clean != "." {
+					foreignPathSet[strings.ToLower(clean)] = true
+				}
+				if exp := expandWindowsEnvVars(p); exp != "" && exp != "." {
+					foreignPathSet[strings.ToLower(exp)] = true
+				}
 			}
 		}
 	}
@@ -618,15 +686,49 @@ func (e *Engine) RepairToolchain(ctx context.Context, cb LogCallback, findings [
 				cb(fmt.Sprintf("  [!] Gagal membersihkan HKLM\\Environment: %v", err))
 			}
 		}
+	}
 
-		// 5. Re-sync canonical wdev environment variables and PATH order
+	// 5. Ensure git.exe is available (install canonical MinGit before User PATH sync)
+	needsGitRepair := false
+	var gitInstallErr error
+	for _, f := range findings {
+		if f.Kind == "git-missing" {
+			needsGitRepair = true
+			if err := e.installOrMockGit(ctx, cb); err != nil {
+				gitInstallErr = err
+				cb(fmt.Sprintf("  [!] Pemasangan MinGit otomatis belum berhasil (%v); mencoba fallback lokal...", err))
+			}
+			break
+		}
+	}
+
+	if !e.skipUserEnvSync {
+		// 6. Re-sync canonical wdev environment variables and PATH order (includes tools\git\cmd if installed)
 		cb("==> Menyelaraskan ulang HKCU\\Environment agar seluruhnya berasal dari wdev...")
 		if _, err := SyncUserEnv(e.paths); err != nil {
 			return err
 		}
 	}
 
-	// 6. Ensure canonical rustup default toolchain if rustup exists without active default
+	// 6b. If Git install failed offline, fall back to an existing valid Git dir on disk
+	if needsGitRepair && gitInstallErr != nil {
+		if fallbackDir := e.fallbackLocalGitDir(); fallbackDir != "" {
+			cb("  ✓ Menggunakan Git lokal yang tersedia: " + fallbackDir)
+			if !e.skipUserEnvSync {
+				if err := appendUserRegistryPathDir(e.paths, fallbackDir); err != nil {
+					return err
+				}
+			}
+			prependProcessPathDir(fallbackDir)
+			cb("  [i] Jika aplikasi (seperti Orca ADE atau terminal) sudah terbuka sebelumnya, restart agar membaca PATH terbaru.")
+		} else {
+			return gitInstallErr
+		}
+	} else if needsGitRepair {
+		cb("  [i] Jika aplikasi (seperti Orca ADE atau terminal) sudah terbuka sebelumnya, restart agar membaca PATH terbaru.")
+	}
+
+	// 7. Ensure canonical rustup default toolchain if rustup exists without active default
 	for _, f := range findings {
 		if f.Kind == "rustup-no-default" {
 			if err := e.ensureRustDefaultToolchain(ctx, cb, ""); err != nil {
@@ -636,7 +738,7 @@ func (e *Engine) RepairToolchain(ctx context.Context, cb LogCallback, findings [
 		}
 	}
 
-	// 7. Ensure canonical NASM exists when canonical Rust is installed
+	// 8. Ensure canonical NASM exists when canonical Rust is installed
 	for _, f := range findings {
 		if f.Kind == "rust-missing-nasm" {
 			if err := e.installNasm(ctx, cb, ""); err != nil {
@@ -695,31 +797,15 @@ func cleanUserRegistryForeignToolchain(paths *Paths, foreignPathSet map[string]b
 		}
 	}
 
-	// Clean foreign entries from User PATH
+	// Clean foreign, dead, duplicate, and moved-drive entries from User PATH
 	rawPath, _, _ := k.GetStringValue("Path")
-	entries := splitWinPath(rawPath)
-	var kept []string
-	seen := make(map[string]bool)
-	for _, entry := range entries {
-		clean := filepath.Clean(entry)
-		low := strings.ToLower(clean)
-		if seen[low] {
-			continue
+	kept, changed := filterRegistryPathEntries(paths, splitWinPath(rawPath), foreignPathSet, true, "User", cb)
+	if changed {
+		if err := k.SetExpandStringValue("Path", strings.Join(kept, ";")); err != nil {
+			return err
 		}
-		if foreignPathSet[low] || isStaleTestTempPath(clean) || (!paths.isCanonicalWdevPath(clean) && !isProtectedWindowsSystemPath(clean) && !isWindowsAppsAlias(clean) && dirHasManagedBinary(clean)) {
-			if cb != nil {
-				cb("  ✓ Menghapus entri User PATH asing/usang: " + clean)
-			}
-			continue
-		}
-		seen[low] = true
-		kept = append(kept, clean)
+		broadcastEnvChange()
 	}
-
-	if err := k.SetExpandStringValue("Path", strings.Join(kept, ";")); err != nil {
-		return err
-	}
-	broadcastEnvChange()
 	return nil
 }
 
@@ -741,27 +827,7 @@ func cleanSystemRegistryForeignToolchain(paths *Paths, foreignPathSet map[string
 	}
 
 	rawPath, _, _ := k.GetStringValue("Path")
-	entries := splitWinPath(rawPath)
-	var kept []string
-	seen := make(map[string]bool)
-	changed := false
-	for _, entry := range entries {
-		clean := filepath.Clean(entry)
-		low := strings.ToLower(clean)
-		if seen[low] {
-			changed = true
-			continue
-		}
-		if foreignPathSet[low] || (!paths.isCanonicalWdevPath(clean) && !isProtectedWindowsSystemPath(clean) && !isWindowsAppsAlias(clean) && dirHasManagedBinary(clean)) {
-			if cb != nil {
-				cb("  ✓ Menghapus entri System PATH asing: " + clean)
-			}
-			changed = true
-			continue
-		}
-		seen[low] = true
-		kept = append(kept, clean)
-	}
+	kept, changed := filterRegistryPathEntries(paths, splitWinPath(rawPath), foreignPathSet, true, "System", cb)
 	if changed {
 		if err := k.SetExpandStringValue("Path", strings.Join(kept, ";")); err != nil {
 			return err
@@ -769,6 +835,273 @@ func cleanSystemRegistryForeignToolchain(paths *Paths, foreignPathSet map[string
 		broadcastEnvChange()
 	}
 	return nil
+}
+
+func filterRegistryPathEntries(paths *Paths, entries []string, foreignPathSet map[string]bool, relocateDeadDrives bool, scopeLabel string, cb LogCallback) ([]string, bool) {
+	var kept []string
+	seen := make(map[string]bool)
+	changed := false
+	for _, entry := range entries {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" {
+			changed = true
+			continue
+		}
+		cleanRaw := filepath.Clean(trimmed)
+		expanded := expandWindowsEnvVars(trimmed)
+		lowRaw := strings.ToLower(cleanRaw)
+		lowExp := strings.ToLower(expanded)
+		if seen[lowRaw] || seen[lowExp] {
+			changed = true
+			continue
+		}
+		// Never strip protected OS paths, WindowsApps aliases, existing canonical wdev dirs, or unresolvable %VAR% templates.
+		if (paths.isCanonicalWdevPath(expanded) && dirExists(expanded)) || isProtectedWindowsSystemPath(expanded) || isWindowsAppsAlias(expanded) || strings.Contains(expanded, "%") {
+			seen[lowRaw] = true
+			seen[lowExp] = true
+			kept = append(kept, trimmed)
+			continue
+		}
+		if foreignPathSet[lowRaw] || foreignPathSet[lowExp] || isStaleTestTempPath(expanded) || (dirExists(expanded) && dirHasManagedBinary(expanded)) {
+			if cb != nil {
+				cb("  ✓ Menghapus entri " + scopeLabel + " PATH asing/usang: " + cleanRaw)
+			}
+			changed = true
+			continue
+		}
+		if !dirExists(expanded) {
+			if relocateDeadDrives {
+				if relocated := findRelocatedFixedDriveDir(expanded); relocated != "" && !dirHasManagedBinary(relocated) && !dirHasGitBinary(relocated) {
+					lowRel := strings.ToLower(filepath.Clean(relocated))
+					if !seen[lowRel] {
+						if cb != nil {
+							cb("  ✓ Menyesuaikan entri " + scopeLabel + " PATH: " + cleanRaw + " -> " + relocated)
+						}
+						seen[lowRel] = true
+						kept = append(kept, relocated)
+					}
+					changed = true
+					continue
+				}
+			}
+			if cb != nil {
+				cb("  ✓ Menghapus entri " + scopeLabel + " PATH mati: " + cleanRaw)
+			}
+			changed = true
+			continue
+		}
+		seen[lowRaw] = true
+		seen[lowExp] = true
+		kept = append(kept, cleanRaw)
+	}
+	return kept, changed
+}
+
+func (e *Engine) auditPathEntries(entries []string, scope string, fixable bool) []AuditFinding {
+	var findings []AuditFinding
+	seen := make(map[string]int)
+	for _, entry := range entries {
+		clean := filepath.Clean(strings.TrimSpace(entry))
+		if clean == "" || clean == "." {
+			continue
+		}
+		expanded := expandWindowsEnvVars(entry)
+		low := strings.ToLower(expanded)
+		seen[low]++
+		if seen[low] == 2 {
+			findings = append(findings, AuditFinding{
+				Severity: AuditWarn,
+				Kind:     "path-dupe",
+				Tool:     "PATH",
+				Detail:   "duplikat entri di " + scope + " PATH: " + clean,
+				Fixable:  fixable,
+				Paths:    []string{entry},
+			})
+		}
+		if (e.paths.isCanonicalWdevPath(expanded) && dirExists(expanded)) || isProtectedWindowsSystemPath(expanded) || isWindowsAppsAlias(expanded) || strings.Contains(expanded, "%") {
+			continue
+		}
+		if isStaleTestTempPath(expanded) {
+			findings = append(findings, AuditFinding{
+				Severity: AuditWarn,
+				Kind:     "path-stale-temp",
+				Tool:     "PATH",
+				Detail:   "entri " + scope + " PATH mengarah ke direktori temp test yang sudah tidak ada: " + clean,
+				Fixable:  fixable,
+				Paths:    []string{entry},
+			})
+			continue
+		}
+		if !dirExists(expanded) {
+			if relocated := findRelocatedFixedDriveDir(expanded); relocated != "" && !dirHasManagedBinary(relocated) && !dirHasGitBinary(relocated) {
+				findings = append(findings, AuditFinding{
+					Severity: AuditWarn,
+					Kind:     "path-relocate",
+					Tool:     "PATH",
+					Detail:   "entri " + scope + " PATH menunjuk ke drive tidak aktif (" + clean + "), ditemukan di " + relocated,
+					Fixable:  fixable,
+					Paths:    []string{entry, relocated},
+				})
+				continue
+			}
+			findings = append(findings, AuditFinding{
+				Severity: AuditWarn,
+				Kind:     "path-dead",
+				Tool:     "PATH",
+				Detail:   "entri " + scope + " PATH mengarah ke direktori yang sudah tidak ada: " + clean,
+				Fixable:  fixable,
+				Paths:    []string{entry},
+			})
+			continue
+		}
+		if dirHasManagedBinary(expanded) {
+			findings = append(findings, AuditFinding{
+				Severity: AuditWarn,
+				Kind:     "path-foreign",
+				Tool:     "PATH",
+				Detail:   "entri " + scope + " PATH mengarah ke toolchain luar wdev: " + clean,
+				Fixable:  fixable,
+				Paths:    []string{entry},
+			})
+		}
+	}
+	return findings
+}
+
+func hasReachableGitInPaths(paths *Paths, userPath, sysPath []string) string {
+	if paths != nil {
+		for _, cand := range []string{
+			filepath.Join(paths.ToolsDir, "git", "cmd", "git.exe"),
+			filepath.Join(paths.ToolsDir, "git", "bin", "git.exe"),
+			filepath.Join(paths.BinDir, "git.exe"),
+		} {
+			if fileExists(cand) {
+				return cand
+			}
+		}
+	}
+	for _, list := range [][]string{sysPath, userPath} {
+		for _, entry := range list {
+			expanded := expandWindowsEnvVars(entry)
+			if expanded == "" || isProtectedWindowsSystemPath(expanded) || isWindowsAppsAlias(expanded) || !dirExists(expanded) {
+				continue
+			}
+			for _, exe := range []string{"git.exe", "git.cmd"} {
+				p := filepath.Join(expanded, exe)
+				if fileExists(p) {
+					return p
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (e *Engine) gitMissingFinding(userPath, sysPath []string) *AuditFinding {
+	if e == nil || e.paths == nil {
+		return nil
+	}
+	if hasReachableGitInPaths(e.paths, userPath, sysPath) != "" {
+		return nil
+	}
+	return &AuditFinding{
+		Severity: AuditWarn,
+		Kind:     "git-missing",
+		Tool:     "git",
+		Detail:   `git.exe tidak ditemukan di ` + filepath.Join(e.paths.ToolsDir, "git") + ` maupun PATH aktif (berisiko memicu spawn C:\WINDOWS\System32\git ENOENT)`,
+		Fixable:  true,
+	}
+}
+
+func (e *Engine) installOrMockGit(ctx context.Context, cb LogCallback) error {
+	if e.installGitFn != nil {
+		return e.installGitFn(ctx, cb, "")
+	}
+	return e.installGit(ctx, cb, "")
+}
+
+var fallbackLocalGitSearchDirsFn = defaultFallbackLocalGitSearchDirs
+
+func defaultFallbackLocalGitSearchDirs() []string {
+	progFiles := defaultStr(os.Getenv("ProgramFiles"), `C:\Program Files`)
+	progFiles86 := defaultStr(os.Getenv("ProgramFiles(x86)"), `C:\Program Files (x86)`)
+	localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+	var dirs []string
+	if localAppData != "" {
+		dirs = append(dirs,
+			filepath.Join(localAppData, "Programs", "Git", "cmd"),
+			filepath.Join(localAppData, "Programs", "Git", "bin"),
+		)
+	}
+	dirs = append(dirs,
+		filepath.Join(progFiles, "Git", "cmd"),
+		filepath.Join(progFiles, "Git", "bin"),
+		filepath.Join(progFiles86, "Git", "cmd"),
+		filepath.Join(progFiles86, "Git", "bin"),
+	)
+	for _, drv := range listFixedDrivesFn() {
+		dirs = append(dirs,
+			filepath.Join(drv+`\`, "apps", "misc", "cmder", "vendor", "git-for-windows", "cmd"),
+			filepath.Join(drv+`\`, "apps", "misc", "cmder", "vendor", "git-for-windows", "bin"),
+			filepath.Join(drv+`\`, "Git", "cmd"),
+		)
+	}
+	dirs = append(dirs,
+		filepath.Join(progFiles, "Microsoft Visual Studio", "2022", "Enterprise", "Common7", "IDE", "CommonExtensions", "Microsoft", "TeamFoundation", "Team Explorer", "Git", "cmd"),
+		filepath.Join(progFiles, "Microsoft Visual Studio", "2022", "Professional", "Common7", "IDE", "CommonExtensions", "Microsoft", "TeamFoundation", "Team Explorer", "Git", "cmd"),
+		filepath.Join(progFiles, "Microsoft Visual Studio", "2022", "Community", "Common7", "IDE", "CommonExtensions", "Microsoft", "TeamFoundation", "Team Explorer", "Git", "cmd"),
+	)
+	return dirs
+}
+
+func (e *Engine) fallbackLocalGitDir() string {
+	for _, dir := range fallbackLocalGitSearchDirsFn() {
+		if dirExists(dir) && dirHasGitBinary(dir) {
+			return filepath.Clean(dir)
+		}
+	}
+	return ""
+}
+
+func appendUserRegistryPathDir(paths *Paths, dir string) error {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." {
+		return nil
+	}
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, "Environment", registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	rawPath, _, _ := k.GetStringValue("Path")
+	entries := splitWinPath(rawPath)
+	for _, e := range entries {
+		if strings.EqualFold(filepath.Clean(e), clean) {
+			return nil
+		}
+	}
+	entries = append(entries, clean)
+	if err := k.SetExpandStringValue("Path", strings.Join(entries, ";")); err != nil {
+		return err
+	}
+	ApplyProcessEnv(paths)
+	broadcastEnvChange()
+	return nil
+}
+
+func prependProcessPathDir(dir string) {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." {
+		return
+	}
+	cur := os.Getenv("PATH")
+	parts := splitWinPath(cur)
+	for _, p := range parts {
+		if strings.EqualFold(filepath.Clean(p), clean) {
+			return
+		}
+	}
+	_ = os.Setenv("PATH", strings.Join(append([]string{clean}, parts...), ";"))
 }
 
 func isStaleTestTempPath(p string) bool {

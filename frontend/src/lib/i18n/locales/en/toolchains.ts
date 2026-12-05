@@ -21,6 +21,7 @@ export const toolchainsEn = {
 	syncPathBtn: 'Sync PATH',
 	effectivePathOrder: 'Effective Login Shell PATH Order:',
 	descriptions: {
+		git: 'Distributed Git version control and credential helper (MinGit on Windows).',
 		rust: 'Modern Rust compiler toolchain with blazing-fast Mold linker and Sccache compiler cache.',
 		go: 'Latest official Go language compiler and toolchain in /usr/local/go.',
 		node: 'Modern v8 LTS JavaScript runtime with npm package manager in /usr/local/lib/nodejs.',

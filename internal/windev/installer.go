@@ -290,6 +290,14 @@ func (e *Engine) fetchLatestVersions(ctx context.Context, force bool) map[string
 		}
 	})
 
+	goFetch(func() {
+		if tag := fetchGitHubLatestTagRedirect(ctx, client, gitReleaseRepo); tag != "" {
+			if ver := extractVersionNumber(tag); ver != "" {
+				set("git", ver)
+			}
+		}
+	})
+
 	wg.Wait()
 
 	if len(res) > 0 {
@@ -331,6 +339,14 @@ func (e *Engine) GetToolchainStatuses(forceRefresh bool) []ToolchainStatus {
 		return extractVersionNumber(out)
 	}
 
+	gitBin := e.paths.FindTool("git")
+	gitVer := probe(gitBin, "--version")
+	gitExtra := ""
+	if gitVer != "" && gitBin != "" && !e.paths.isCanonicalWdevPath(gitBin) {
+		gitExtra = "eksternal: " + gitBin + " (klik Pasang/Perbarui untuk kelola via wdev)"
+	} else if gitVer == "" {
+		gitExtra = "git.exe belum tersedia di PATH (berisiko memicu spawn System32\\git ENOENT; jalankan audit --fix)"
+	}
 	goVer := e.ActiveGoVersion()
 	if goVer == "" {
 		goVer = probe(e.paths.FindTool("go"), "version")
@@ -401,6 +417,7 @@ func (e *Engine) GetToolchainStatuses(forceRefresh bool) []ToolchainStatus {
 	}
 
 	items := []ToolchainStatus{
+		{ID: "git", Name: "Git (MinGit)", Category: "vcs", Description: "Version control Git & credential helper", Installed: gitVer != "", InstalledVersion: gitVer, ExtraInfo: gitExtra, LatestVersion: latest["git"], HasUpdate: hasNewerVersion(gitVer, latest["git"]), InstallComponent: "git"},
 		{ID: "go", Name: "Go (Golang)", Category: "language", Description: "Compiler & toolchain Go", Installed: goVer != "", InstalledVersion: goVer, LatestVersion: goLatest, HasUpdate: hasNewerVersion(goVer, goLatest), InstallComponent: "go", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("go"), goDefaults...)},
 		{ID: "node", Name: "Node.js", Category: "runtime", Description: "Runtime JavaScript & npm/corepack", Installed: nodeVer != "", InstalledVersion: nodeVer, LatestVersion: nodeLatest, HasUpdate: hasNewerVersion(nodeVer, nodeLatest), InstallComponent: "node", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("node"), nodeDefaults...)},
 		{ID: "php", Name: "PHP + FastCGI", Category: "runtime", Description: "PHP NTS Windows + php-cgi.exe", Installed: phpVer != "", InstalledVersion: phpVer, LatestVersion: phpLatest, HasUpdate: hasNewerVersion(phpVer, phpLatest), InstallComponent: "php", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("php"), defaultPHPVersions...)},
@@ -455,6 +472,8 @@ func (e *Engine) InstallComponent(ctx context.Context, cb LogCallback, component
 	ver = strings.TrimSpace(ver)
 
 	switch comp {
+	case "git", "mingit":
+		return e.installGit(ctx, cb, ver)
 	case "go", "golang":
 		return e.installGo(ctx, cb, ver)
 	case "node", "nodejs":
@@ -508,6 +527,7 @@ func (e *Engine) InstallComponent(ctx context.Context, cb LogCallback, component
 		return nil
 	case "full-dev":
 		for _, fn := range []func() error{
+			func() error { return e.installGit(ctx, cb, "") },
 			func() error { return e.installNginx(ctx, cb, "") },
 			func() error { return e.installPHP(ctx, cb, "") },
 			func() error { return e.installComposer(ctx, cb) },
@@ -1289,6 +1309,150 @@ func findFileRecursive(root, filename string) string {
 	return found
 }
 
+const (
+	gitReleaseRepo    = "git-for-windows/git"
+	gitReleaseBaseURL = "https://github.com/git-for-windows/git/releases"
+	defaultGitTag     = "v2.56.1.windows.2"
+)
+
+func minGitArchSuffix() string {
+	switch runtime.GOARCH {
+	case "arm64":
+		return "arm64"
+	case "386":
+		return "32-bit"
+	default:
+		return "64-bit"
+	}
+}
+
+func constructMinGitFilename(tag, archSuffix string) string {
+	clean := strings.TrimPrefix(strings.TrimSpace(tag), "v")
+	if clean == "" {
+		return ""
+	}
+	if base, winNum, ok := strings.Cut(clean, ".windows."); ok {
+		if winNum != "" && winNum != "1" {
+			return fmt.Sprintf("MinGit-%s.%s-%s.zip", base, winNum, archSuffix)
+		}
+		return fmt.Sprintf("MinGit-%s-%s.zip", base, archSuffix)
+	}
+	return fmt.Sprintf("MinGit-%s-%s.zip", clean, archSuffix)
+}
+
+func parseMinGitAssetName(html, archSuffix string) string {
+	re := regexp.MustCompile(`MinGit-\d+(?:\.\d+)*-` + regexp.QuoteMeta(archSuffix) + `\.zip`)
+	return re.FindString(html)
+}
+
+func resolveGitTag(ctx context.Context, client *http.Client, releasesBaseURL, requestedVer string) string {
+	req := strings.TrimSpace(requestedVer)
+	if req != "" {
+		if strings.HasPrefix(req, "v") && strings.Contains(req, ".windows.") {
+			return req
+		}
+		clean := strings.TrimPrefix(req, "v")
+		if strings.Contains(clean, ".windows.") {
+			return "v" + clean
+		}
+		return "v" + clean + ".windows.1"
+	}
+	if tag := fetchLatestTagRedirectURL(ctx, client, releasesBaseURL+"/latest"); tag != "" {
+		return tag
+	}
+	return defaultGitTag
+}
+
+func (e *Engine) installGit(ctx context.Context, cb LogCallback, ver string) error {
+	return e.installGitFromBaseURL(ctx, cb, ver, gitReleaseBaseURL)
+}
+
+func (e *Engine) installGitFromBaseURL(ctx context.Context, cb LogCallback, ver, releasesBaseURL string) error {
+	if cb == nil {
+		cb = func(string) {}
+	}
+	cb("==> Mengunduh & memasang Git (MinGit Windows)...")
+	releasesBaseURL = strings.TrimRight(strings.TrimSpace(releasesBaseURL), "/")
+	client := &http.Client{Timeout: 10 * time.Second}
+	tag := resolveGitTag(ctx, client, releasesBaseURL, ver)
+	archSuffix := minGitArchSuffix()
+
+	assetName := ""
+	expandedURL := fmt.Sprintf("%s/expanded_assets/%s", releasesBaseURL, tag)
+	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, expandedURL, nil); err == nil {
+		req.Header.Set("User-Agent", "wdev-win")
+		if resp, rErr := client.Do(req); rErr == nil {
+			if resp.StatusCode < 400 {
+				if body, bErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20)); bErr == nil {
+					assetName = parseMinGitAssetName(string(body), archSuffix)
+				}
+			}
+			_ = resp.Body.Close()
+		}
+	}
+	if assetName == "" {
+		assetName = constructMinGitFilename(tag, archSuffix)
+	}
+	if assetName == "" {
+		return fmt.Errorf("gagal menentukan arsip MinGit untuk tag %s", tag)
+	}
+
+	archiveURL := fmt.Sprintf("%s/download/%s/%s", releasesBaseURL, tag, assetName)
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-git-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+	cb("  Mengunduh " + archiveURL)
+	if err := downloadFile(ctx, archiveURL, tmpZip); err != nil {
+		return err
+	}
+
+	tmpExt := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-git-ext-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(tmpExt)
+	if err := extractZip(tmpZip, tmpExt); err != nil {
+		return err
+	}
+
+	srcDir := tmpExt
+	if !fileExists(filepath.Join(srcDir, "cmd", "git.exe")) && !fileExists(filepath.Join(srcDir, "bin", "git.exe")) {
+		if entries, err := os.ReadDir(tmpExt); err == nil {
+			for _, ent := range entries {
+				if ent.IsDir() {
+					cand := filepath.Join(tmpExt, ent.Name())
+					if fileExists(filepath.Join(cand, "cmd", "git.exe")) || fileExists(filepath.Join(cand, "bin", "git.exe")) {
+						srcDir = cand
+						break
+					}
+				}
+			}
+		}
+	}
+	if !fileExists(filepath.Join(srcDir, "cmd", "git.exe")) && !fileExists(filepath.Join(srcDir, "bin", "git.exe")) {
+		return fmt.Errorf("git.exe tidak ditemukan dalam arsip %s", archiveURL)
+	}
+
+	dst := filepath.Join(e.paths.ToolsDir, "git")
+	if err := os.RemoveAll(dst); err != nil {
+		return fmt.Errorf("gagal mengganti direktori %s: %w", dst, err)
+	}
+	if err := moveDir(srcDir, dst); err != nil {
+		return err
+	}
+
+	if !e.skipUserEnvSync {
+		ApplyProcessEnv(e.paths)
+	}
+	e.syncUserEnv()
+
+	gitExe := filepath.Join(dst, "cmd", "git.exe")
+	if !fileExists(gitExe) {
+		gitExe = filepath.Join(dst, "bin", "git.exe")
+	}
+	if verOut, vErr := e.runCanonicalCmd(gitExe, "--version"); vErr == nil && verOut != "" {
+		cb("  ✓ " + verOut)
+	}
+	cb("✓ Git berhasil dipasang di " + dst)
+	return nil
+}
+
 func (e *Engine) installFlutter(ctx context.Context, cb LogCallback) error {
 	cb("==> Mengambil metadata rilis Flutter Windows...")
 	var meta struct {
@@ -1835,13 +1999,17 @@ func parseLatestNginxWindowsFromHTML(html string) string {
 }
 
 func fetchGitHubLatestTagRedirect(ctx context.Context, baseClient *http.Client, repo string) string {
+	return fetchLatestTagRedirectURL(ctx, baseClient, "https://github.com/"+repo+"/releases/latest")
+}
+
+func fetchLatestTagRedirectURL(ctx context.Context, baseClient *http.Client, latestURL string) string {
 	client := &http.Client{
 		Timeout: baseClient.Timeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://github.com/"+repo+"/releases/latest", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, latestURL, nil)
 	if err != nil {
 		return ""
 	}

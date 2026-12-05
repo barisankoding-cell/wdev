@@ -53,6 +53,7 @@ export const storesEn = {
 		restartSystemOnline: 'Server is back online. Reloading panel...',
 		restartSystemFailed: 'Failed to restart system',
 		components: {
+			git: 'Git (MinGit Windows)',
 			rust: 'Rust Toolchain, Mold Linker & Sccache',
 			go: 'Golang (Go Language Toolchain)',
 			node: 'Node.js LTS & NPM',

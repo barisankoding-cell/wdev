@@ -56,6 +56,7 @@ export const storesId: WidenStrings<typeof storesEn> = {
 		restartSystemOnline: 'Server kembali online. Memuat ulang panel...',
 		restartSystemFailed: 'Gagal me-restart sistem',
 		components: {
+			git: 'Git (MinGit Windows)',
 			rust: 'Rust Toolchain, Mold Linker & Sccache',
 			go: 'Golang (Go Language Toolchain)',
 			node: 'Node.js LTS & NPM',

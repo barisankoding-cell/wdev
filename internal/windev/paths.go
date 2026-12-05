@@ -129,6 +129,8 @@ func (p *Paths) FindTool(names ...string) string {
 		for _, name := range candidates {
 			canonical := []string{
 				filepath.Join(p.BinDir, name),
+				filepath.Join(p.ToolsDir, "git", "cmd", name),
+				filepath.Join(p.ToolsDir, "git", "bin", name),
 				filepath.Join(p.ToolsDir, "go", "current", "bin", name),
 				filepath.Join(p.ToolsDir, "go", "bin", name),
 				filepath.Join(p.ToolsDir, "node", "current", name),
