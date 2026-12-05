@@ -19,7 +19,7 @@ type RuntimeInfo struct {
 	InstalledVersions []string `json:"installed_versions,omitempty"`
 }
 
-// GetSwitchers lists installed and selectable versions plus active version for Go, Node, PHP, Python, PostgreSQL, and Java.
+// GetSwitchers lists installed and selectable versions plus active version for Go, Node, PHP, Python, PostgreSQL, Java, and Android SDK.
 func (e *Engine) GetSwitchers() map[string]RuntimeInfo {
 	goActive := e.ActiveGoVersion()
 	nodeActive := e.ActiveNodeVersion()
@@ -78,16 +78,47 @@ func (e *Engine) GetSwitchers() map[string]RuntimeInfo {
 			AvailableVersions: mergeCandidateVersions(javaInstalled, defaultJavaVersions...),
 			InstalledVersions: javaInstalled,
 		},
+		"sdkmanager": e.getSDKManagerRuntimeInfo(),
+	}
+}
+
+func (e *Engine) getSDKManagerRuntimeInfo() RuntimeInfo {
+	sdkDir := filepath.Join(e.paths.ToolsDir, "android-sdk")
+	installed := scanAndroidPlatforms(sdkDir)
+	if installed == nil {
+		installed = []string{}
+	}
+	activeAPI := e.activeAndroidSDKAPI(sdkDir)
+	hasSDKMgr := fileExists(filepath.Join(sdkDir, "cmdline-tools", "latest", "bin", "sdkmanager.bat")) || e.paths.FindTool("sdkmanager") != ""
+
+	active := "None"
+	if activeAPI != "" {
+		if bt := matchingAndroidBuildTools(sdkDir, activeAPI); bt != "" {
+			active = fmt.Sprintf("API %s (Build-Tools %s)", activeAPI, bt)
+		} else {
+			active = "API " + activeAPI
+		}
+	} else if hasSDKMgr {
+		active = "cmdline-tools"
+	}
+
+	return RuntimeInfo{
+		Name:              "Android SDK (sdkmanager)",
+		ActiveVersion:     active,
+		ActiveMajor:       activeAPI,
+		AvailableVersions: mergeCandidateVersions(installed, defaultAndroidAPIVersions...),
+		InstalledVersions: installed,
 	}
 }
 
 var (
-	defaultGoVersions       = []string{"1.24", "1.23", "1.22"}
-	defaultNodeVersions     = []string{"24", "22", "20"}
-	defaultPHPVersions      = []string{"8.4", "8.3", "8.2", "8.1"}
-	defaultPythonVersions   = []string{"3.15", "3.14", "3.13", "3.12", "3.11"}
-	defaultPostgresVersions = []string{"17", "16", "15", "14"}
-	defaultJavaVersions     = []string{"25", "21", "17"}
+	defaultGoVersions         = []string{"1.24", "1.23", "1.22"}
+	defaultNodeVersions       = []string{"24", "22", "20"}
+	defaultPHPVersions        = []string{"8.4", "8.3", "8.2", "8.1"}
+	defaultPythonVersions     = []string{"3.15", "3.14", "3.13", "3.12", "3.11"}
+	defaultPostgresVersions   = []string{"17", "16", "15", "14"}
+	defaultJavaVersions       = []string{"25", "21", "17"}
+	defaultAndroidAPIVersions = []string{"36", "35", "34", "33"}
 )
 
 func isVersionDirName(name string) bool {
@@ -275,9 +306,80 @@ func (e *Engine) SwitchRuntime(ctx context.Context, cb LogCallback, runtimeName,
 			}
 		}
 		return e.switchPostgresVersion(ctx, cb, major)
+	case "sdkmanager", "android", "android-sdk":
+		return e.switchAndroidSDKVersion(ctx, cb, ver)
 	default:
 		return fmt.Errorf("runtime switcher tidak dikenal: %s", runtimeName)
 	}
+}
+
+func (e *Engine) switchAndroidSDKVersion(ctx context.Context, cb LogCallback, ver string) error {
+	if cb == nil {
+		cb = func(string) {}
+	}
+	api, err := normalizeAndroidSDKAPIVersion(ver)
+	if err != nil {
+		return err
+	}
+	sdkDir := filepath.Join(e.paths.ToolsDir, "android-sdk")
+	sdkMgrBat := filepath.Join(sdkDir, "cmdline-tools", "latest", "bin", "sdkmanager.bat")
+	if !fileExists(sdkMgrBat) {
+		cb("==> Android cmdline-tools belum terpasang, memasang Android SDK terlebih dahulu...")
+		if err := e.installAndroidSDK(ctx, cb); err != nil {
+			return err
+		}
+		if !fileExists(sdkMgrBat) {
+			return fmt.Errorf("sdkmanager.bat tidak ditemukan di %s", sdkMgrBat)
+		}
+	}
+
+	platformDir := filepath.Join(sdkDir, "platforms", "android-"+api)
+	hasPlatform := dirExists(platformDir)
+	btVer := matchingAndroidBuildTools(sdkDir, api)
+	hasADB := fileExists(filepath.Join(sdkDir, "platform-tools", "adb.exe"))
+
+	if !hasPlatform || btVer == "" || !hasADB {
+		javaBin := e.paths.FindTool("java")
+		if javaBin == "" {
+			cb("==> Java JDK belum terdeteksi; memasang OpenJDK 21 untuk sdkmanager...")
+			if err := e.installJava(ctx, cb, "21"); err != nil {
+				return fmt.Errorf("gagal memasang Java JDK untuk sdkmanager: %w", err)
+			}
+			javaBin = e.paths.FindTool("java")
+		}
+		e.stopAndroidADB(ctx, sdkDir)
+		cb(fmt.Sprintf("==> Menyiapkan Android SDK API %s via sdkmanager...", api))
+		_ = e.runAndroidSDKManager(ctx, cb, sdkMgrBat, sdkDir, javaBin, strings.Repeat("y\r\n", 50), "--sdk_root="+sdkDir, "--licenses")
+
+		major := strings.Split(api, ".")[0]
+		pkgs := []string{"--sdk_root=" + sdkDir, "platform-tools"}
+		if !hasPlatform {
+			pkgs = append(pkgs, "platforms;android-"+api)
+		}
+		if btVer == "" {
+			pkgs = append(pkgs, "build-tools;"+major+".0.0")
+		}
+		if err := e.runAndroidSDKManager(ctx, cb, sdkMgrBat, sdkDir, javaBin, strings.Repeat("y\r\n", 20), pkgs...); err != nil {
+			return fmt.Errorf("gagal memasang Android SDK API %s via sdkmanager: %w", api, err)
+		}
+		if !dirExists(platformDir) {
+			return fmt.Errorf("direktori %s tidak ditemukan setelah instalasi sdkmanager", platformDir)
+		}
+		btVer = matchingAndroidBuildTools(sdkDir, api)
+	}
+
+	e.writeAndroidSDKActiveState(api)
+	if !e.skipUserEnvSync {
+		ApplyProcessEnv(e.paths)
+	}
+	e.syncUserEnv()
+
+	if btVer != "" {
+		cb(fmt.Sprintf("✓ Android SDK aktif pada API %s (Build-Tools %s)", api, btVer))
+	} else {
+		cb(fmt.Sprintf("✓ Android SDK aktif pada API %s", api))
+	}
+	return nil
 }
 
 func (e *Engine) findInstalledMatch(tool, ver string) string {

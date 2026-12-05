@@ -1327,3 +1327,358 @@ func TestInstallGitFromBaseURLAndFilenameResolution(t *testing.T) {
 		t.Fatalf("expected Git install confirmation log, got:\n%s", joined)
 	}
 }
+
+func buildTestZipBytes(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestParseAndroidSDKRepoXML(t *testing.T) {
+	sample := `<?xml version="1.0" encoding="UTF-8"?>
+<sdk-repository>
+  <remotePackage path="cmdline-tools;19.0-alpha01">
+    <revision><major>19</major><minor>0</minor></revision>
+    <channelRef ref="channel-0"/>
+    <archives><archive><complete><url>commandlinetools-win-alpha.zip</url></complete><host-os>windows</host-os></archive></archives>
+  </remotePackage>
+  <remotePackage path="cmdline-tools;25.0" obsolete="true">
+    <revision><major>25</major><minor>0</minor></revision>
+    <channelRef ref="channel-0"/>
+    <archives><archive><complete><url>commandlinetools-win-obsolete.zip</url></complete><host-os>windows</host-os></archive></archives>
+  </remotePackage>
+  <remotePackage path="cmdline-tools;latest">
+    <revision><major>24</major><minor>0</minor></revision>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive><complete><url>commandlinetools-linux-17093898_latest.zip</url></complete><host-os>linux</host-os></archive>
+      <archive><complete><url>commandlinetools-win-17093898_latest.zip</url></complete><host-os>windows</host-os></archive>
+    </archives>
+  </remotePackage>
+  <remotePackage path="platform-tools">
+    <revision><major>37</major><minor>0</minor><micro>3</micro></revision>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive><complete><url>platform-tools_r37.0.3-linux.zip</url></complete><host-os>linux</host-os></archive>
+      <archive><complete><url>platform-tools_r37.0.3-win.zip</url></complete><host-os>windows</host-os></archive>
+    </archives>
+  </remotePackage>
+</sdk-repository>`
+
+	info, err := parseAndroidSDKRepoXML([]byte(sample), "https://dl.google.com/android/repository/repository2-3.xml")
+	if err != nil {
+		t.Fatalf("parseAndroidSDKRepoXML failed: %v", err)
+	}
+	if info.CmdlineToolsVersion != "24.0" {
+		t.Fatalf("expected CmdlineToolsVersion=24.0, got %q", info.CmdlineToolsVersion)
+	}
+	wantCmdlineURL := "https://dl.google.com/android/repository/commandlinetools-win-17093898_latest.zip"
+	if info.CmdlineToolsWinURL != wantCmdlineURL {
+		t.Fatalf("expected CmdlineToolsWinURL=%q, got %q", wantCmdlineURL, info.CmdlineToolsWinURL)
+	}
+	if info.PlatformToolsVersion != "37.0.3" {
+		t.Fatalf("expected PlatformToolsVersion=37.0.3, got %q", info.PlatformToolsVersion)
+	}
+	wantPtURL := "https://dl.google.com/android/repository/platform-tools_r37.0.3-win.zip"
+	if info.PlatformToolsWinURL != wantPtURL {
+		t.Fatalf("expected PlatformToolsWinURL=%q, got %q", wantPtURL, info.PlatformToolsWinURL)
+	}
+}
+
+func TestAndroidSDKStatusDetectionAndVersionCheck(t *testing.T) {
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	t.Setenv("PATH", filepath.Join(sysRoot, "System32"))
+
+	latestCache.mu.Lock()
+	prevFetched := latestCache.fetched
+	prevVers := latestCache.vers
+	latestCache.fetched = time.Now()
+	latestCache.vers = map[string]string{"android-sdk": "24.0"}
+	latestCache.mu.Unlock()
+	t.Cleanup(func() {
+		latestCache.mu.Lock()
+		latestCache.fetched = prevFetched
+		latestCache.vers = prevVers
+		latestCache.mu.Unlock()
+	})
+
+	findAndroidItem := func(items []ToolchainStatus) ToolchainStatus {
+		for _, it := range items {
+			if it.ID == "android-sdk" {
+				return it
+			}
+		}
+		t.Fatalf("missing android-sdk item in GetToolchainStatuses")
+		return ToolchainStatus{}
+	}
+
+	// 1. Empty tools/android-sdk directory must NOT report Installed=true
+	eng := newTestEngine(t)
+	sdkDir := filepath.Join(eng.paths.ToolsDir, "android-sdk")
+	if err := os.MkdirAll(sdkDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	tcEmpty := findAndroidItem(eng.GetToolchainStatuses(false))
+	if tcEmpty.Installed || tcEmpty.InstalledVersion != "" || tcEmpty.HasUpdate {
+		t.Fatalf("expected empty android-sdk dir to report Installed=false, got %+v", tcEmpty)
+	}
+	if tcEmpty.LatestVersion != "24.0" {
+		t.Fatalf("expected LatestVersion=24.0, got %q", tcEmpty.LatestVersion)
+	}
+
+	// 2. Partial install (cmdline-tools 12.0 only, no adb.exe) must report InstalledVersion=12.0 + HasUpdate=true
+	cmdlineDir := filepath.Join(sdkDir, "cmdline-tools", "latest")
+	if err := os.MkdirAll(filepath.Join(cmdlineDir, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cmdlineDir, "bin", "sdkmanager.bat"), []byte("@echo off\r\necho 12.0\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cmdlineDir, "source.properties"), []byte("Pkg.Revision=12.0\r\nPkg.Path=cmdline-tools;12.0\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	tcPartial := findAndroidItem(eng.GetToolchainStatuses(false))
+	if !tcPartial.Installed || tcPartial.InstalledVersion != "12.0" || !tcPartial.HasUpdate {
+		t.Fatalf("expected partial install Installed=true InstalledVersion=12.0 HasUpdate=true, got %+v", tcPartial)
+	}
+	if !strings.Contains(tcPartial.ExtraInfo, "adb") {
+		t.Fatalf("expected ExtraInfo to note missing adb, got %q", tcPartial.ExtraInfo)
+	}
+	setupMap := eng.GetComponentStatuses()
+	if !setupMap["android"].Installed || setupMap["android"].Version != "12.0" {
+		t.Fatalf("expected setup android status version=12.0, got %+v", setupMap["android"])
+	}
+
+	// 3. Complete install (cmdline-tools 24.0 + platform-tools 37.0.3 + API 35, 36)
+	if err := os.WriteFile(filepath.Join(cmdlineDir, "source.properties"), []byte("Pkg.Revision=24.0\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	ptDir := filepath.Join(sdkDir, "platform-tools")
+	if err := os.MkdirAll(ptDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ptDir, "adb.exe"), []byte("stub"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ptDir, "source.properties"), []byte("Pkg.Revision=37.0.3\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, apiDir := range []string{"android-35", "android-36"} {
+		if err := os.MkdirAll(filepath.Join(sdkDir, "platforms", apiDir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tcFull := findAndroidItem(eng.GetToolchainStatuses(false))
+	if !tcFull.Installed || tcFull.InstalledVersion != "24.0 (API 36)" || tcFull.HasUpdate {
+		t.Fatalf("expected full install Installed=true InstalledVersion='24.0 (API 36)' HasUpdate=false, got %+v", tcFull)
+	}
+	if tcFull.ExtraInfo != "adb 37.0.3 • SDK API: 35, 36" {
+		t.Fatalf("unexpected ExtraInfo for full install: %q", tcFull.ExtraInfo)
+	}
+
+	// 4. adb-only without cmdline-tools and without source.properties parses Version line (not 1.0.41)
+	engAdbOnly := newTestEngine(t)
+	adbBatDir := filepath.Join(engAdbOnly.paths.ToolsDir, "android-sdk", "platform-tools")
+	if err := os.MkdirAll(adbBatDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	adbScript := "@echo off\r\necho Android Debug Bridge version 1.0.41\r\necho Version 36.0.0-123456\r\n"
+	if err := os.WriteFile(filepath.Join(adbBatDir, "adb.bat"), []byte(adbScript), 0644); err != nil {
+		t.Fatal(err)
+	}
+	tcAdbOnly := findAndroidItem(engAdbOnly.GetToolchainStatuses(false))
+	if !tcAdbOnly.Installed || tcAdbOnly.InstalledVersion != "36.0.0" || tcAdbOnly.HasUpdate {
+		t.Fatalf("expected adb-only InstalledVersion=36.0.0 HasUpdate=false, got %+v", tcAdbOnly)
+	}
+}
+
+func TestInstallAndroidSDKFromRepoWithSDKManagerAndFallback(t *testing.T) {
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	t.Setenv("PATH", filepath.Join(sysRoot, "System32"))
+
+	// Case 1: Java present + sdkmanager.bat runs with quoted batch args (semicolons preserved)
+	eng1 := newTestEngine(t)
+	javaBinDir := filepath.Join(eng1.paths.ToolsDir, "java", "21", "bin")
+	if err := os.MkdirAll(javaBinDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(javaBinDir, "java.exe"), []byte("stub"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateJunction(filepath.Join(eng1.paths.ToolsDir, "java", "current"), filepath.Join(eng1.paths.ToolsDir, "java", "21")); err != nil {
+		t.Fatal(err)
+	}
+
+	sdkArgsLog := filepath.Join(t.TempDir(), "sdkmanager-args.txt")
+	mockSDKManagerBat := "@echo off\r\n" +
+		"echo %*>> \"" + sdkArgsLog + "\"\r\n" +
+		"if \"%~2\"==\"--licenses\" (\r\n" +
+		"  echo All SDK package licenses accepted.\r\n" +
+		"  exit /b 0\r\n" +
+		")\r\n" +
+		"mkdir \"%ANDROID_HOME%\\platform-tools\" 2>nul\r\n" +
+		"echo stub-adb> \"%ANDROID_HOME%\\platform-tools\\adb.exe\"\r\n" +
+		"echo Pkg.Revision=37.0.3> \"%ANDROID_HOME%\\platform-tools\\source.properties\"\r\n" +
+		"mkdir \"%ANDROID_HOME%\\platforms\\android-35\" 2>nul\r\n" +
+		"exit /b 0\r\n"
+
+	cmdlineZip := buildTestZipBytes(t, map[string]string{
+		"cmdline-tools/bin/sdkmanager.bat": mockSDKManagerBat,
+		"cmdline-tools/source.properties":  "Pkg.Revision=24.0\r\n",
+	})
+	ptZip := buildTestZipBytes(t, map[string]string{
+		"platform-tools/adb.exe":           "stub-adb-fallback",
+		"platform-tools/source.properties": "Pkg.Revision=37.0.3\r\n",
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repository2-3.xml":
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<sdk-repository>
+  <remotePackage path="cmdline-tools;latest">
+    <revision><major>24</major><minor>0</minor></revision>
+    <channelRef ref="channel-0"/>
+    <archives><archive><complete><url>commandlinetools-win.zip</url></complete><host-os>windows</host-os></archive></archives>
+  </remotePackage>
+  <remotePackage path="platform-tools">
+    <revision><major>37</major><minor>0</minor><micro>3</micro></revision>
+    <channelRef ref="channel-0"/>
+    <archives><archive><complete><url>platform-tools-win.zip</url></complete><host-os>windows</host-os></archive></archives>
+  </remotePackage>
+</sdk-repository>`))
+		case "/commandlinetools-win.zip":
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(cmdlineZip)
+		case "/platform-tools-win.zip":
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(ptZip)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var logs1 []string
+	if err := eng1.installAndroidSDKFromRepo(t.Context(), func(line string) {
+		logs1 = append(logs1, line)
+	}, srv.URL+"/repository2-3.xml"); err != nil {
+		t.Fatalf("installAndroidSDKFromRepo (sdkmanager) failed: %v", err)
+	}
+
+	argsBytes, err := os.ReadFile(sdkArgsLog)
+	if err != nil {
+		t.Fatalf("expected sdkmanager args log written: %v", err)
+	}
+	argsStr := string(argsBytes)
+	for _, want := range []string{"--licenses", "platform-tools", "platforms;android-35", "build-tools;35.0.0"} {
+		if !strings.Contains(argsStr, want) {
+			t.Fatalf("expected sdkmanager args to contain %q without batch semicolon splitting, got:\n%s", want, argsStr)
+		}
+	}
+	ok1, ver1, extra1, _ := eng1.probeAndroidSDKStatus()
+	if !ok1 || ver1 != "24.0 (API 35)" || !strings.Contains(extra1, "adb 37.0.3") || !strings.Contains(extra1, "SDK API: 35") {
+		t.Fatalf("unexpected status after sdkmanager install: ok=%v ver=%q extra=%q logs=%v", ok1, ver1, extra1, logs1)
+	}
+
+	// Case 2: No Java available -> direct platform-tools fallback ensures adb.exe is still installed
+	eng2 := newTestEngine(t)
+	var logs2 []string
+	if err := eng2.installAndroidSDKFromRepo(t.Context(), func(line string) {
+		logs2 = append(logs2, line)
+	}, srv.URL+"/repository2-3.xml"); err != nil {
+		t.Fatalf("installAndroidSDKFromRepo (fallback) failed: %v", err)
+	}
+	adbDst := filepath.Join(eng2.paths.ToolsDir, "android-sdk", "platform-tools", "adb.exe")
+	if got, err := os.ReadFile(adbDst); err != nil || string(got) != "stub-adb-fallback" {
+		t.Fatalf("expected fallback adb.exe at %s, got %q err=%v", adbDst, string(got), err)
+	}
+	ok2, ver2, extra2, _ := eng2.probeAndroidSDKStatus()
+	if !ok2 || ver2 != "24.0" || !strings.Contains(extra2, "adb 37.0.3") {
+		t.Fatalf("unexpected status after fallback install: ok=%v ver=%q extra=%q logs=%v", ok2, ver2, extra2, logs2)
+	}
+}
+
+func TestAndroidSDKSwitcherAndActiveAPIPersistence(t *testing.T) {
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	t.Setenv("PATH", filepath.Join(sysRoot, "System32"))
+
+	eng := newTestEngine(t)
+	sdkDir := filepath.Join(eng.paths.ToolsDir, "android-sdk")
+	for _, dir := range []string{
+		filepath.Join(sdkDir, "cmdline-tools", "latest", "bin"),
+		filepath.Join(sdkDir, "platform-tools"),
+		filepath.Join(sdkDir, "platforms", "android-35"),
+		filepath.Join(sdkDir, "platforms", "android-36"),
+		filepath.Join(sdkDir, "build-tools", "35.0.0"),
+		filepath.Join(sdkDir, "build-tools", "36.0.0"),
+	} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(sdkDir, "cmdline-tools", "latest", "bin", "sdkmanager.bat"), []byte("@echo off\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sdkDir, "cmdline-tools", "latest", "source.properties"), []byte("Pkg.Revision=24.0\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sdkDir, "platform-tools", "adb.exe"), []byte("stub"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sdkDir, "platform-tools", "source.properties"), []byte("Pkg.Revision=37.0.3\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	swBefore := eng.GetSwitchers()["sdkmanager"]
+	if swBefore.ActiveMajor != "36" || swBefore.ActiveVersion != "API 36 (Build-Tools 36.0.0)" {
+		t.Fatalf("unexpected default sdkmanager switcher state: %+v", swBefore)
+	}
+	if len(swBefore.AvailableVersions) < 4 || swBefore.AvailableVersions[0] != "36" || swBefore.AvailableVersions[1] != "35" {
+		t.Fatalf("expected AvailableVersions sorted descending starting with 36, 35; got %v", swBefore.AvailableVersions)
+	}
+	if norm37, err := normalizeAndroidSDKAPIVersion("37.0"); err != nil || norm37 != "37.0" {
+		t.Fatalf("expected 37.0 preserved by normalizeAndroidSDKAPIVersion, got %q err=%v", norm37, err)
+	}
+
+	if err := eng.SwitchRuntime(t.Context(), nil, "sdkmanager", "35"); err != nil {
+		t.Fatalf("SwitchRuntime sdkmanager 35 failed: %v", err)
+	}
+	swAfter := eng.GetSwitchers()["sdkmanager"]
+	if swAfter.ActiveMajor != "35" || swAfter.ActiveVersion != "API 35 (Build-Tools 35.0.0)" {
+		t.Fatalf("unexpected sdkmanager switcher state after switch: %+v", swAfter)
+	}
+	_, ver, extra, _ := eng.probeAndroidSDKStatus()
+	if ver != "24.0 (API 35)" || extra != "adb 37.0.3 • SDK API: 35, 36" {
+		t.Fatalf("unexpected toolchain status after switching to API 35: ver=%q extra=%q", ver, extra)
+	}
+
+	// Verify desiredUserPathDirs includes platform-tools when it exists
+	pathDirs := desiredUserPathDirs(eng.paths)
+	joinedPaths := strings.ToLower(strings.Join(pathDirs, ";"))
+	if !strings.Contains(joinedPaths, strings.ToLower(filepath.Join(sdkDir, "platform-tools"))) {
+		t.Fatalf("expected desiredUserPathDirs to include platform-tools, got %v", pathDirs)
+	}
+}

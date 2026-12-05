@@ -160,7 +160,7 @@ func main() {
 		if len(args) >= 2 && strings.EqualFold(args[1], "list") {
 			info := eng.GetSwitchers()
 			fmt.Println("=== Multi-Versi Runtime (Windows) ===")
-			for _, key := range []string{"go", "node", "php", "python", "pg", "java"} {
+			for _, key := range []string{"go", "node", "php", "python", "pg", "java", "sdkmanager"} {
 				if item, ok := info[key]; ok {
 					fmt.Printf("%s:\n  Versi Aktif: %s\n  Tersedia:    %s\n", item.Name, item.ActiveVersion, strings.Join(item.AvailableVersions, ", "))
 				}
@@ -168,7 +168,7 @@ func main() {
 			return
 		}
 		if len(args) < 3 {
-			fmt.Fprintln(os.Stderr, "Penggunaan: wdev.exe switch <go|node|php|python|postgres|java> <versi>")
+			fmt.Fprintln(os.Stderr, "Penggunaan: wdev.exe switch <go|node|php|python|postgres|java|sdkmanager> <versi>")
 			os.Exit(1)
 		}
 		if err := eng.SwitchRuntime(context.Background(), func(line string) { fmt.Println(line) }, args[1], args[2]); err != nil {
@@ -470,7 +470,7 @@ Penggunaan:
   wdev-win.exe startup <status|install|uninstall>
   wdev-win.exe status
   wdev-win.exe install <komponen> [versi]
-  wdev-win.exe switch <list|go|node|php|python|postgres|java> [versi]
+  wdev-win.exe switch <list|go|node|php|python|postgres|java|sdkmanager> [versi]
   wdev-win.exe env [status|sync]
   wdev-win.exe audit [--fix]
   wdev-win.exe site <list|create|delete> ...

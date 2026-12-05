@@ -4,14 +4,17 @@ package windev
 
 import (
 	"archive/zip"
+	"bufio"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,7 +58,10 @@ var latestCache struct {
 	vers    map[string]string
 }
 
-var semverRe = regexp.MustCompile(`(\d+\.\d+(?:\.\d+)?)`)
+var (
+	semverRe       = regexp.MustCompile(`(\d+\.\d+(?:\.\d+)?)`)
+	numericTokenRe = regexp.MustCompile(`(\d+(?:\.\d+)*)`)
+)
 
 func extractVersionNumber(raw string) string {
 	m := semverRe.FindString(raw)
@@ -63,8 +69,14 @@ func extractVersionNumber(raw string) string {
 }
 
 func compareVersions(a, b string) int {
-	pa := strings.Split(extractVersionNumber(a), ".")
-	pb := strings.Split(extractVersionNumber(b), ".")
+	norm := func(s string) string {
+		if v := extractVersionNumber(s); v != "" {
+			return v
+		}
+		return numericTokenRe.FindString(s)
+	}
+	pa := strings.Split(norm(a), ".")
+	pb := strings.Split(norm(b), ".")
 	maxLen := len(pa)
 	if len(pb) > maxLen {
 		maxLen = len(pb)
@@ -298,6 +310,14 @@ func (e *Engine) fetchLatestVersions(ctx context.Context, force bool) map[string
 		}
 	})
 
+	goFetch(func() {
+		if rel, err := fetchAndroidSDKReleaseInfo(ctx, client, defaultAndroidRepoURL); err == nil {
+			if rel.CmdlineToolsVersion != "" {
+				set("android-sdk", rel.CmdlineToolsVersion)
+			}
+		}
+	})
+
 	wg.Wait()
 
 	if len(res) > 0 {
@@ -391,7 +411,7 @@ func (e *Engine) GetToolchainStatuses(forceRefresh bool) []ToolchainStatus {
 	}
 	bunVer := probe(e.paths.FindTool("bun"), "--version")
 	flutterVer := probe(e.paths.FindTool("flutter"), "--version")
-	adbVer := probe(e.paths.FindTool("adb"), "--version")
+	androidInstalled, androidVer, androidExtra, androidCmdlineVer := e.probeAndroidSDKStatus()
 	nginxVer := e.probeNginxVersion()
 	mkcertVer := probe(e.paths.FindTool("mkcert"), "-version")
 	pgVer := e.ActivePostgresVersion()
@@ -428,7 +448,7 @@ func (e *Engine) GetToolchainStatuses(forceRefresh bool) []ToolchainStatus {
 		{ID: "java", Name: "OpenJDK (Temurin)", Category: "runtime", Description: "JDK & runtime Java", Installed: javaVer != "", InstalledVersion: javaVer, InstallComponent: "java", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("java"), defaultJavaVersions...)},
 		{ID: "bun", Name: "Bun", Category: "runtime", Description: "All-in-one JS/TS runtime", Installed: bunVer != "", InstalledVersion: bunVer, LatestVersion: latest["bun"], HasUpdate: hasNewerVersion(bunVer, latest["bun"]), InstallComponent: "bun"},
 		{ID: "flutter", Name: "Flutter SDK", Category: "mobile", Description: "Framework UI lintas platform", Installed: flutterVer != "", InstalledVersion: flutterVer, InstallComponent: "flutter"},
-		{ID: "android-sdk", Name: "Android SDK", Category: "mobile", Description: "Android cmdline-tools & adb", Installed: adbVer != "" || dirExists(filepath.Join(e.paths.ToolsDir, "android-sdk")), InstalledVersion: adbVer, InstallComponent: "android-sdk"},
+		{ID: "android-sdk", Name: "Android SDK", Category: "mobile", Description: "Android cmdline-tools & adb", Installed: androidInstalled, InstalledVersion: androidVer, ExtraInfo: androidExtra, LatestVersion: latest["android-sdk"], HasUpdate: androidCmdlineVer != "" && hasNewerVersion(androidCmdlineVer, latest["android-sdk"]), InstallComponent: "android"},
 		{ID: "nginx", Name: "Nginx", Category: "web", Description: "Reverse proxy & VHost lokal", Installed: nginxVer != "", InstalledVersion: nginxVer, LatestVersion: latest["nginx"], HasUpdate: hasNewerVersion(nginxVer, latest["nginx"]), InstallComponent: "nginx"},
 		{ID: "mkcert", Name: "mkcert (Local SSL)", Category: "web", Description: "Sertifikat HTTPS lokal tepercaya", Installed: mkcertVer != "", InstalledVersion: mkcertVer, LatestVersion: latest["mkcert"], HasUpdate: hasNewerVersion(mkcertVer, latest["mkcert"]), InstallComponent: "mkcert"},
 		{ID: "postgres", Name: "PostgreSQL", Category: "database", Description: "Database relasional terkelola (pg_ctl.exe)", Installed: pgVer != "", InstalledVersion: pgVer, InstallComponent: "postgres", AvailableVersions: mergeCandidateVersions(e.listInstalledDirs("postgres"), defaultPostgresVersions...)},
@@ -451,8 +471,9 @@ func (e *Engine) GetComponentStatuses() map[string]SetupComponentStatus {
 		switch tc.InstallComponent {
 		case "mkcert":
 			res["ssl"] = SetupComponentStatus{Component: "ssl", Installed: tc.Installed, Version: tc.InstalledVersion}
-		case "android-sdk":
+		case "android", "android-sdk":
 			res["android"] = SetupComponentStatus{Component: "android", Installed: tc.Installed, Version: tc.InstalledVersion}
+			res["android-sdk"] = SetupComponentStatus{Component: "android-sdk", Installed: tc.Installed, Version: tc.InstalledVersion}
 		case "cloudflared":
 			res["cloudflare"] = SetupComponentStatus{Component: "cloudflare", Installed: tc.Installed, Version: tc.InstalledVersion}
 		}
@@ -495,6 +516,11 @@ func (e *Engine) InstallComponent(ctx context.Context, cb LogCallback, component
 	case "flutter":
 		return e.installFlutter(ctx, cb)
 	case "android-sdk", "android":
+		if ver != "" {
+			if api, err := normalizeAndroidSDKAPIVersion(ver); err == nil {
+				return e.switchAndroidSDKVersion(ctx, cb, api)
+			}
+		}
 		return e.installAndroidSDK(ctx, cb)
 	case "nginx":
 		return e.installNginx(ctx, cb, ver)
@@ -1502,12 +1528,638 @@ func (e *Engine) installFlutter(ctx context.Context, cb LogCallback) error {
 	return nil
 }
 
+const (
+	defaultAndroidRepoURL             = "https://dl.google.com/android/repository/repository2-3.xml"
+	defaultAndroidCmdlineToolsWinURL  = "https://dl.google.com/android/repository/commandlinetools-win-17093898_latest.zip"
+	defaultAndroidPlatformToolsWinURL = "https://dl.google.com/android/repository/platform-tools_r37.0.3-win.zip"
+)
+
+var adbVersionLineRe = regexp.MustCompile(`(?im)^Version\s+(\d+\.\d+(?:\.\d+)?)`)
+
+type androidSDKReleaseInfo struct {
+	CmdlineToolsVersion  string
+	CmdlineToolsWinURL   string
+	PlatformToolsVersion string
+	PlatformToolsWinURL  string
+}
+
+type androidRepoXML struct {
+	RemotePackages []androidRemotePkgXML `xml:"remotePackage"`
+}
+
+type androidRemotePkgXML struct {
+	Path     string             `xml:"path,attr"`
+	Obsolete string             `xml:"obsolete,attr"`
+	Revision androidRevisionXML `xml:"revision"`
+	Channel  struct {
+		Ref string `xml:"ref,attr"`
+	} `xml:"channelRef"`
+	Archives struct {
+		Archive []androidArchiveXML `xml:"archive"`
+	} `xml:"archives"`
+}
+
+type androidRevisionXML struct {
+	Major string `xml:"major"`
+	Minor string `xml:"minor"`
+	Micro string `xml:"micro"`
+}
+
+func (r androidRevisionXML) String() string {
+	maj := strings.TrimSpace(r.Major)
+	min := strings.TrimSpace(r.Minor)
+	mic := strings.TrimSpace(r.Micro)
+	if maj == "" {
+		return ""
+	}
+	if min == "" {
+		min = "0"
+	}
+	if mic != "" {
+		return maj + "." + min + "." + mic
+	}
+	return maj + "." + min
+}
+
+type androidArchiveXML struct {
+	HostOS   string `xml:"host-os"`
+	HostArch string `xml:"host-arch"`
+	Complete struct {
+		URL string `xml:"url"`
+	} `xml:"complete"`
+}
+
+func resolveAndroidRepoURL(repoURL, rawArchiveURL string) string {
+	trimmed := strings.TrimSpace(rawArchiveURL)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
+		return trimmed
+	}
+	base, err := url.Parse(repoURL)
+	if err != nil {
+		return trimmed
+	}
+	ref, err := url.Parse(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	return base.ResolveReference(ref).String()
+}
+
+func pickWindowsArchiveURL(archives []androidArchiveXML, repoURL string) string {
+	wantArch := "x64"
+	if runtime.GOARCH == "arm64" {
+		wantArch = "aarch64"
+	}
+	fallback := ""
+	for _, arch := range archives {
+		if !strings.EqualFold(strings.TrimSpace(arch.HostOS), "windows") {
+			continue
+		}
+		u := resolveAndroidRepoURL(repoURL, arch.Complete.URL)
+		if u == "" {
+			continue
+		}
+		ha := strings.ToLower(strings.TrimSpace(arch.HostArch))
+		if ha == "" || ha == wantArch || (wantArch == "x64" && ha == "x86_64") || (wantArch == "aarch64" && ha == "arm64") {
+			return u
+		}
+		if fallback == "" {
+			fallback = u
+		}
+	}
+	return fallback
+}
+
+func parseAndroidSDKRepoXML(raw []byte, repoURL string) (androidSDKReleaseInfo, error) {
+	var doc androidRepoXML
+	if err := xml.Unmarshal(raw, &doc); err != nil {
+		return androidSDKReleaseInfo{}, err
+	}
+	var res androidSDKReleaseInfo
+	var bestStableCmdlineVer, bestStableCmdlineURL string
+
+	for _, pkg := range doc.RemotePackages {
+		if strings.EqualFold(strings.TrimSpace(pkg.Obsolete), "true") {
+			continue
+		}
+		channel := strings.TrimSpace(pkg.Channel.Ref)
+		if channel != "" && channel != "channel-0" {
+			continue
+		}
+		rev := pkg.Revision.String()
+		winURL := pickWindowsArchiveURL(pkg.Archives.Archive, repoURL)
+		if rev == "" || winURL == "" {
+			continue
+		}
+
+		switch {
+		case pkg.Path == "cmdline-tools;latest":
+			res.CmdlineToolsVersion = rev
+			res.CmdlineToolsWinURL = winURL
+		case strings.HasPrefix(pkg.Path, "cmdline-tools;"):
+			suffix := strings.TrimPrefix(pkg.Path, "cmdline-tools;")
+			if strings.Contains(suffix, "-") {
+				continue
+			}
+			if bestStableCmdlineVer == "" || compareVersions(rev, bestStableCmdlineVer) > 0 {
+				bestStableCmdlineVer = rev
+				bestStableCmdlineURL = winURL
+			}
+		case pkg.Path == "platform-tools":
+			if res.PlatformToolsVersion == "" || compareVersions(rev, res.PlatformToolsVersion) > 0 {
+				res.PlatformToolsVersion = rev
+				res.PlatformToolsWinURL = winURL
+			}
+		}
+	}
+	if res.CmdlineToolsVersion == "" && bestStableCmdlineVer != "" {
+		res.CmdlineToolsVersion = bestStableCmdlineVer
+		res.CmdlineToolsWinURL = bestStableCmdlineURL
+	}
+	return res, nil
+}
+
+func fetchAndroidSDKReleaseInfo(ctx context.Context, baseClient *http.Client, repoURL string) (androidSDKReleaseInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, repoURL, nil)
+	if err != nil {
+		return androidSDKReleaseInfo{}, err
+	}
+	req.Header.Set("User-Agent", "wdev-win")
+	resp, err := baseClient.Do(req)
+	if err != nil {
+		return androidSDKReleaseInfo{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return androidSDKReleaseInfo{}, fmt.Errorf("HTTP %d dari %s", resp.StatusCode, repoURL)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return androidSDKReleaseInfo{}, err
+	}
+	return parseAndroidSDKRepoXML(raw, repoURL)
+}
+
+func readAndroidSourceProperty(propsPath, key string) string {
+	data, err := os.ReadFile(propsPath)
+	if err != nil {
+		return ""
+	}
+	prefix := key + "="
+	for _, rawLine := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(line, prefix))
+		}
+	}
+	return ""
+}
+
+func inferAndroidSDKRootFromBin(sdkMgrBin, adbBin string) string {
+	if sdkMgrBin != "" {
+		binDir := filepath.Dir(sdkMgrBin)
+		verDir := filepath.Dir(binDir)
+		cmdlineDir := filepath.Dir(verDir)
+		if strings.EqualFold(filepath.Base(cmdlineDir), "cmdline-tools") {
+			return filepath.Dir(cmdlineDir)
+		}
+	}
+	if adbBin != "" {
+		ptDir := filepath.Dir(adbBin)
+		if strings.EqualFold(filepath.Base(ptDir), "platform-tools") {
+			return filepath.Dir(ptDir)
+		}
+	}
+	return ""
+}
+
+func scanAndroidPlatforms(sdkDir string) []string {
+	entries, err := os.ReadDir(filepath.Join(sdkDir, "platforms"))
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, ent := range entries {
+		if !ent.IsDir() || !strings.HasPrefix(ent.Name(), "android-") {
+			continue
+		}
+		api := strings.TrimSpace(strings.TrimPrefix(ent.Name(), "android-"))
+		if api == "" || strings.HasPrefix(api, ".") || seen[api] {
+			continue
+		}
+		seen[api] = true
+		out = append(out, api)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return compareVersions(out[i], out[j]) < 0
+	})
+	return out
+}
+
+func scanAndroidBuildTools(sdkDir string) []string {
+	entries, err := os.ReadDir(filepath.Join(sdkDir, "build-tools"))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, ent := range entries {
+		if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		out = append(out, ent.Name())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return compareVersions(out[i], out[j]) < 0
+	})
+	return out
+}
+
+func matchingAndroidBuildTools(sdkDir, api string) string {
+	major := strings.Split(strings.TrimSpace(api), ".")[0]
+	if major == "" {
+		return ""
+	}
+	versions := scanAndroidBuildTools(sdkDir)
+	var matched string
+	for _, v := range versions {
+		if v == api || v == major || strings.HasPrefix(v, major+".") {
+			matched = v
+		}
+	}
+	return matched
+}
+
+var androidSDKAPIVerRe = regexp.MustCompile(`^(?:3\d|4\d|29)(?:\.\d+)?$`)
+
+func normalizeAndroidSDKAPIVersion(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	lower := strings.ToLower(v)
+	lower = strings.TrimPrefix(lower, "android-")
+	lower = strings.TrimPrefix(lower, "api-")
+	lower = strings.TrimPrefix(lower, "api ")
+	lower = strings.TrimPrefix(lower, "v")
+	lower = strings.TrimSpace(lower)
+
+	if strings.HasSuffix(lower, ".0.0") {
+		cand := strings.TrimSuffix(lower, ".0.0")
+		if androidSDKAPIVerRe.MatchString(cand) {
+			return cand, nil
+		}
+	}
+	if strings.HasSuffix(lower, ".0") {
+		base := strings.TrimSuffix(lower, ".0")
+		if androidSDKAPIVerRe.MatchString(base) && compareVersions(base, "36") <= 0 {
+			return base, nil
+		}
+	}
+	if !androidSDKAPIVerRe.MatchString(lower) {
+		return "", fmt.Errorf("versi Android SDK API tidak valid: %q (contoh: 34, 35, 36)", raw)
+	}
+	return lower, nil
+}
+
+func (e *Engine) androidSDKStatePath() string {
+	if e != nil && e.cfg != nil && strings.TrimSpace(e.cfg.WdevEtc) != "" {
+		return filepath.Join(e.cfg.WdevEtc, "sdkmanager-active")
+	}
+	return filepath.Join(e.paths.BaseDir, "etc", "sdkmanager-active")
+}
+
+func (e *Engine) writeAndroidSDKActiveState(api string) {
+	if api == "" {
+		return
+	}
+	p := e.androidSDKStatePath()
+	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+		return
+	}
+	_ = os.WriteFile(p, []byte(api+"\n"), 0644)
+}
+
+func (e *Engine) activeAndroidSDKAPI(sdkDir string) string {
+	installed := scanAndroidPlatforms(sdkDir)
+	if len(installed) == 0 {
+		return ""
+	}
+	if data, err := os.ReadFile(e.androidSDKStatePath()); err == nil {
+		if norm, err := normalizeAndroidSDKAPIVersion(string(data)); err == nil {
+			for _, v := range installed {
+				if v == norm {
+					return norm
+				}
+			}
+		}
+	}
+	return installed[len(installed)-1]
+}
+
+func (e *Engine) probeAndroidSDKStatus() (installed bool, installedVer, extraInfo, cmdlineVer string) {
+	sdkDir := filepath.Join(e.paths.ToolsDir, "android-sdk")
+	sdkMgrBin := e.paths.FindTool("sdkmanager")
+	if sdkMgrBin == "" {
+		if matches, _ := filepath.Glob(filepath.Join(sdkDir, "cmdline-tools", "*", "bin", "sdkmanager.bat")); len(matches) > 0 {
+			sort.Strings(matches)
+			sdkMgrBin = matches[len(matches)-1]
+		}
+	}
+	adbBin := e.paths.FindTool("adb")
+	if sdkMgrBin == "" && adbBin == "" {
+		return false, "", "", ""
+	}
+
+	effectiveSDKDir := sdkDir
+	if !dirExists(filepath.Join(sdkDir, "cmdline-tools")) && !dirExists(filepath.Join(sdkDir, "platform-tools")) {
+		if inferred := inferAndroidSDKRootFromBin(sdkMgrBin, adbBin); inferred != "" {
+			effectiveSDKDir = inferred
+		}
+	}
+
+	if sdkMgrBin != "" {
+		cmdlineVer = readAndroidSourceProperty(filepath.Join(filepath.Dir(filepath.Dir(sdkMgrBin)), "source.properties"), "Pkg.Revision")
+		if cmdlineVer == "" {
+			cmdlineVer = readAndroidSourceProperty(filepath.Join(effectiveSDKDir, "cmdline-tools", "latest", "source.properties"), "Pkg.Revision")
+		}
+	}
+
+	platformToolsVer := ""
+	if adbBin != "" {
+		platformToolsVer = readAndroidSourceProperty(filepath.Join(filepath.Dir(adbBin), "source.properties"), "Pkg.Revision")
+		if platformToolsVer == "" {
+			if out, err := e.runCanonicalCmd(adbBin, "--version"); err == nil || out != "" {
+				if m := adbVersionLineRe.FindStringSubmatch(out); len(m) >= 2 {
+					platformToolsVer = m[1]
+				} else {
+					platformToolsVer = extractVersionNumber(out)
+				}
+			}
+		}
+	}
+
+	platforms := scanAndroidPlatforms(effectiveSDKDir)
+	buildTools := scanAndroidBuildTools(effectiveSDKDir)
+	activeAPI := e.activeAndroidSDKAPI(effectiveSDKDir)
+
+	switch {
+	case cmdlineVer != "" && activeAPI != "":
+		installedVer = cmdlineVer + " (API " + activeAPI + ")"
+	case cmdlineVer != "":
+		installedVer = cmdlineVer
+	case platformToolsVer != "" && activeAPI != "":
+		installedVer = platformToolsVer + " (API " + activeAPI + ")"
+	case platformToolsVer != "":
+		installedVer = platformToolsVer
+	case activeAPI != "":
+		installedVer = "API " + activeAPI
+	default:
+		installedVer = "Terpasang"
+	}
+
+	var details []string
+	if adbBin == "" && len(platforms) == 0 {
+		details = append(details, "adb & SDK API belum terpasang")
+	} else {
+		if adbBin == "" {
+			details = append(details, "adb (platform-tools) belum terpasang")
+		} else if platformToolsVer != "" {
+			details = append(details, "adb "+platformToolsVer)
+		} else {
+			details = append(details, "adb tersedia")
+		}
+		if len(platforms) > 0 {
+			details = append(details, "SDK API: "+strings.Join(platforms, ", "))
+		} else if len(buildTools) > 0 {
+			details = append(details, "build-tools "+buildTools[len(buildTools)-1])
+		} else {
+			details = append(details, "SDK API belum terpasang")
+		}
+	}
+	if sdkMgrBin == "" {
+		details = append(details, "cmdline-tools belum terpasang")
+	}
+	if (sdkMgrBin != "" && !e.paths.isCanonicalWdevPath(sdkMgrBin)) ||
+		(adbBin != "" && !e.paths.isCanonicalWdevPath(adbBin)) {
+		details = append(details, "eksternal")
+	}
+	return true, installedVer, strings.Join(details, " • "), cmdlineVer
+}
+
+func locateExtractedSubdir(root, relFile string, preferredDirs ...string) string {
+	for _, sub := range preferredDirs {
+		cand := root
+		if sub != "" {
+			cand = filepath.Join(root, sub)
+		}
+		if fileExists(filepath.Join(cand, relFile)) {
+			return cand
+		}
+	}
+	if entries, err := os.ReadDir(root); err == nil {
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			cand := filepath.Join(root, ent.Name())
+			if fileExists(filepath.Join(cand, relFile)) {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+func buildCmdExeBatchLine(batPath string, args ...string) string {
+	parts := make([]string, 0, len(args)+1)
+	parts = append(parts, `"`+strings.ReplaceAll(batPath, `"`, `""`)+`"`)
+	for _, a := range args {
+		parts = append(parts, `"`+strings.ReplaceAll(a, `"`, `""`)+`"`)
+	}
+	return `cmd.exe /c "` + strings.Join(parts, " ") + `"`
+}
+
+func scanLinesCRLFOrCR(data []byte, atEOF bool) (int, []byte, error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	for i, b := range data {
+		if b == '\n' || b == '\r' {
+			advance := i + 1
+			if b == '\r' && i+1 < len(data) && data[i+1] == '\n' {
+				advance++
+			}
+			return advance, data[:i], nil
+		}
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}
+
+func (e *Engine) stopAndroidADB(ctx context.Context, sdkDir string) {
+	ptDir := filepath.Join(sdkDir, "platform-tools")
+	adbExe := filepath.Join(ptDir, "adb.exe")
+	if !fileExists(adbExe) {
+		return
+	}
+	killCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	cmd := exec.CommandContext(killCtx, adbExe, "kill-server")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	_ = cmd.Run()
+	cancel()
+	terminateProcessesInDir(ptDir, "adb.exe")
+}
+
+func (e *Engine) runAndroidSDKManager(ctx context.Context, cb LogCallback, sdkMgrBat, sdkDir, javaBin, stdinText string, args ...string) error {
+	overrides := canonicalProcessEnvMap(e.paths)
+	overrides["ANDROID_HOME"] = sdkDir
+	overrides["ANDROID_SDK_ROOT"] = sdkDir
+	if overrides["JAVA_HOME"] == "" && javaBin != "" {
+		binDir := filepath.Dir(javaBin)
+		if strings.EqualFold(filepath.Base(binDir), "bin") {
+			overrides["JAVA_HOME"] = filepath.Dir(binDir)
+		}
+	}
+	pathVal := mergeProcessPath(e.paths, os.Getenv("PATH"))
+	if javaBin != "" {
+		jDir := filepath.Dir(javaBin)
+		if pathVal == "" {
+			pathVal = jDir
+		} else {
+			pathVal = jDir + ";" + pathVal
+		}
+	}
+	if pathVal != "" {
+		overrides["PATH"] = pathVal
+	}
+
+	cmd := exec.CommandContext(ctx, "cmd.exe")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow: true,
+		CmdLine:    buildCmdExeBatchLine(sdkMgrBat, args...),
+	}
+	cmd.Env = withEnvOverrides(os.Environ(), overrides)
+	if stdinText != "" {
+		cmd.Stdin = strings.NewReader(stdinText)
+	}
+
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+	if err := cmd.Start(); err != nil {
+		_ = pw.Close()
+		_ = pr.Close()
+		return err
+	}
+
+	var scanWg sync.WaitGroup
+	var tail []string
+	scanWg.Add(1)
+	go func() {
+		defer scanWg.Done()
+		scanner := bufio.NewScanner(pr)
+		scanner.Buffer(make([]byte, 4096), 256*1024)
+		scanner.Split(scanLinesCRLFOrCR)
+		lastProgressAt := time.Time{}
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			if len(tail) >= 20 {
+				tail = append(tail[1:], line)
+			} else {
+				tail = append(tail, line)
+			}
+			isProgress := strings.HasPrefix(line, "[") && strings.Contains(line, "%") && !strings.Contains(line, "100%")
+			if isProgress && time.Since(lastProgressAt) < 2*time.Second {
+				continue
+			}
+			if isProgress {
+				lastProgressAt = time.Now()
+			}
+			cb("  " + line)
+		}
+	}()
+
+	waitErr := cmd.Wait()
+	_ = pw.Close()
+	scanWg.Wait()
+	_ = pr.Close()
+	if waitErr != nil {
+		return fmt.Errorf("%w (%s)", waitErr, strings.Join(tail, " | "))
+	}
+	return nil
+}
+
+func (e *Engine) installAndroidPlatformToolsZip(ctx context.Context, sdkDir, platformToolsURL string) error {
+	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-adb-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmpZip)
+	if err := downloadFile(ctx, platformToolsURL, tmpZip); err != nil {
+		return err
+	}
+	tmpExt := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-adb-ext-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(tmpExt)
+	if err := extractZip(tmpZip, tmpExt); err != nil {
+		return err
+	}
+	src := locateExtractedSubdir(tmpExt, "adb.exe", "platform-tools", "")
+	if src == "" {
+		return fmt.Errorf("adb.exe tidak ditemukan dalam arsip %s", platformToolsURL)
+	}
+	dst := filepath.Join(sdkDir, "platform-tools")
+	if err := os.RemoveAll(dst); err != nil {
+		return fmt.Errorf("gagal mengganti direktori %s: %w", dst, err)
+	}
+	return moveDir(src, dst)
+}
+
 func (e *Engine) installAndroidSDK(ctx context.Context, cb LogCallback) error {
+	return e.installAndroidSDKFromRepo(ctx, cb, defaultAndroidRepoURL)
+}
+
+func (e *Engine) installAndroidSDKFromRepo(ctx context.Context, cb LogCallback, repoURL string) error {
+	if cb == nil {
+		cb = func(string) {}
+	}
+	cb("==> Mengambil metadata rilis Android SDK Windows...")
+	repoURL = strings.TrimSpace(repoURL)
+	if repoURL == "" {
+		repoURL = defaultAndroidRepoURL
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	rel, relErr := fetchAndroidSDKReleaseInfo(ctx, client, repoURL)
+
+	cmdlineURL := rel.CmdlineToolsWinURL
+	platformToolsURL := rel.PlatformToolsWinURL
+	if repoURL == defaultAndroidRepoURL {
+		if cmdlineURL == "" {
+			cmdlineURL = defaultAndroidCmdlineToolsWinURL
+		}
+		if platformToolsURL == "" {
+			platformToolsURL = defaultAndroidPlatformToolsWinURL
+		}
+	} else if cmdlineURL == "" {
+		if relErr != nil {
+			return relErr
+		}
+		return fmt.Errorf("paket cmdline-tools Windows tidak ditemukan di %s", repoURL)
+	}
+
+	sdkDir := filepath.Join(e.paths.ToolsDir, "android-sdk")
+	e.stopAndroidADB(ctx, sdkDir)
+
 	cb("==> Mengunduh Android Command-line Tools Windows...")
-	url := "https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip"
 	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-android-%d.zip", time.Now().UnixNano()))
 	defer os.Remove(tmpZip)
-	if err := downloadFile(ctx, url, tmpZip); err != nil {
+	cb("  Mengunduh " + cmdlineURL)
+	if err := downloadFile(ctx, cmdlineURL, tmpZip); err != nil {
 		return err
 	}
 	tmpExt := filepath.Join(os.TempDir(), fmt.Sprintf("wdev-android-ext-%d", time.Now().UnixNano()))
@@ -1515,13 +2167,92 @@ func (e *Engine) installAndroidSDK(ctx context.Context, cb LogCallback) error {
 	if err := extractZip(tmpZip, tmpExt); err != nil {
 		return err
 	}
-	dst := filepath.Join(e.paths.ToolsDir, "android-sdk", "cmdline-tools", "latest")
-	_ = os.RemoveAll(dst)
-	if err := moveDir(filepath.Join(tmpExt, "cmdline-tools"), dst); err != nil {
+	srcCmdline := locateExtractedSubdir(tmpExt, filepath.Join("bin", "sdkmanager.bat"), "cmdline-tools", "")
+	if srcCmdline == "" {
+		return fmt.Errorf("sdkmanager.bat tidak ditemukan dalam arsip %s", cmdlineURL)
+	}
+	dstCmdline := filepath.Join(sdkDir, "cmdline-tools", "latest")
+	if err := os.RemoveAll(dstCmdline); err != nil {
+		return fmt.Errorf("gagal mengganti direktori %s: %w", dstCmdline, err)
+	}
+	if err := moveDir(srcCmdline, dstCmdline); err != nil {
 		return err
 	}
+	sdkMgrBat := filepath.Join(dstCmdline, "bin", "sdkmanager.bat")
+	cb("✓ Android cmdline-tools terpasang di " + dstCmdline)
+
+	javaBin := e.paths.FindTool("java")
+	if javaBin == "" && repoURL == defaultAndroidRepoURL {
+		cb("==> Java JDK belum terdeteksi; memasang OpenJDK 21 untuk sdkmanager...")
+		if jErr := e.installJava(ctx, cb, "21"); jErr != nil {
+			cb("  [WARN] Pemasangan OpenJDK 21 belum berhasil (" + jErr.Error() + "); melanjutkan pemasangan platform-tools langsung")
+		} else {
+			javaBin = e.paths.FindTool("java")
+		}
+	}
+
+	var sdkMgrErr error
+	if javaBin != "" {
+		cb("==> Menyetujui lisensi Android SDK & menyiapkan platform-tools...")
+		_ = e.runAndroidSDKManager(ctx, cb, sdkMgrBat, sdkDir, javaBin, strings.Repeat("y\r\n", 50), "--sdk_root="+sdkDir, "--licenses")
+
+		if fileExists(filepath.Join(sdkDir, "platform-tools", "adb.exe")) {
+			_ = e.runAndroidSDKManager(ctx, cb, sdkMgrBat, sdkDir, javaBin, strings.Repeat("y\r\n", 10), "--sdk_root="+sdkDir, "--update")
+		}
+
+		pkgs := []string{"--sdk_root=" + sdkDir, "platform-tools"}
+		if !dirExists(filepath.Join(sdkDir, "build-tools", "35.0.0")) {
+			pkgs = append(pkgs, "build-tools;35.0.0")
+		}
+		if !dirExists(filepath.Join(sdkDir, "build-tools", "36.0.0")) {
+			pkgs = append(pkgs, "build-tools;36.0.0")
+		}
+		if !dirExists(filepath.Join(sdkDir, "platforms", "android-35")) {
+			pkgs = append(pkgs, "platforms;android-35")
+		}
+		if !dirExists(filepath.Join(sdkDir, "platforms", "android-36")) {
+			pkgs = append(pkgs, "platforms;android-36")
+		}
+		cb("  Menjalankan sdkmanager: " + strings.Join(pkgs[1:], ", "))
+		if err := e.runAndroidSDKManager(ctx, cb, sdkMgrBat, sdkDir, javaBin, strings.Repeat("y\r\n", 20), pkgs...); err != nil {
+			sdkMgrErr = err
+			cb("  [WARN] sdkmanager belum selesai penuh: " + err.Error())
+		}
+	} else if repoURL == defaultAndroidRepoURL {
+		cb("  [WARN] Java JDK tidak tersedia untuk sdkmanager; memasang platform-tools (adb) langsung...")
+	}
+
+	if !fileExists(filepath.Join(sdkDir, "platform-tools", "adb.exe")) && platformToolsURL != "" {
+		cb("==> Mengunduh Android SDK Platform-Tools (adb)...")
+		if ptErr := e.installAndroidPlatformToolsZip(ctx, sdkDir, platformToolsURL); ptErr != nil {
+			if sdkMgrErr != nil {
+				return fmt.Errorf("gagal memasang platform-tools: %v (sdkmanager: %w)", ptErr, sdkMgrErr)
+			}
+			return ptErr
+		}
+		cb("✓ Android SDK platform-tools terpasang di " + filepath.Join(sdkDir, "platform-tools"))
+	}
+
+	if !e.skipUserEnvSync {
+		ApplyProcessEnv(e.paths)
+	}
 	e.syncUserEnv()
-	cb("✓ Android SDK cmdline-tools terpasang di " + dst)
+
+	if platforms := scanAndroidPlatforms(sdkDir); len(platforms) > 0 {
+		if active := e.activeAndroidSDKAPI(sdkDir); active != "" {
+			e.writeAndroidSDKActiveState(active)
+		}
+	}
+
+	if ok, ver, extra, _ := e.probeAndroidSDKStatus(); ok && ver != "" {
+		msg := "✓ Android SDK " + ver + " siap di " + sdkDir
+		if extra != "" {
+			msg += " (" + extra + ")"
+		}
+		cb(msg)
+	} else {
+		cb("✓ Android SDK terpasang di " + sdkDir)
+	}
 	return nil
 }
 
