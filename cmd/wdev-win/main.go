@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -295,11 +296,15 @@ func handleSiteCLI(eng *windev.Engine, args []string) {
 			os.Exit(1)
 		}
 		for _, s := range sites {
-			fmt.Printf("%-28s %-10s ssl=%v root=%s\n", s.Domain, s.Framework, s.SSLEnabled, s.RootPath)
+			target := s.RootPath
+			if s.ProxyPort > 0 {
+				target = fmt.Sprintf("127.0.0.1:%d", s.ProxyPort)
+			}
+			fmt.Printf("%-28s %-10s ssl=%-5v target=%s\n", s.Domain, s.Framework, s.SSLEnabled, target)
 		}
 	case "create", "add":
 		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, "Penggunaan: wdev.exe site create <domain> [--root <path>] [--php 8.4] [--fw laravel] [--ssl]")
+			fmt.Fprintln(os.Stderr, "Penggunaan: wdev.exe site create <domain> [--root <path>] [--php 8.4] [--fw laravel|proxy|static] [--port 3000] [--ssl]")
 			os.Exit(1)
 		}
 		opts := windev.CreateSiteOptions{Domain: args[1], Framework: "laravel", PHPVersion: eng.ActivePHPVersion()}
@@ -318,6 +323,13 @@ func handleSiteCLI(eng *windev.Engine, args []string) {
 			case "--fw":
 				if i+1 < len(args) {
 					opts.Framework = args[i+1]
+					i++
+				}
+			case "--port", "--proxy-port":
+				if i+1 < len(args) {
+					if p, pErr := strconv.Atoi(strings.TrimSpace(args[i+1])); pErr == nil {
+						opts.ProxyPort = p
+					}
 					i++
 				}
 			case "--ssl":

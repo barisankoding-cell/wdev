@@ -21,7 +21,7 @@ func TestInspectDirectoryWindowsRustAndGo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rustDir := filepath.Join(tmp, "apps", "rust-svc")
+	rustDir := filepath.Join(tmp, "apps", "my rust svc")
 	if err := os.MkdirAll(rustDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestInspectDirectoryWindowsRustAndGo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rustRes, err := inspectDirectoryPath(rustDir)
+	rustRes, err := InspectDirectory(rustDir)
 	if err != nil {
 		t.Fatalf("inspect rust failed: %v", err)
 	}
@@ -50,11 +50,18 @@ func TestInspectDirectoryWindowsRustAndGo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(goDir, "main.go"), []byte("package main\nfunc main(){}\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	goRes, err := inspectDirectoryPath(goDir)
+	goRes, err := InspectDirectory(filepath.ToSlash(goDir))
 	if err != nil {
 		t.Fatalf("inspect go failed: %v", err)
 	}
 	if goRes.RecommendedBuild != `go build -o .\bin\app.exe .` || goRes.RecommendedStart != `.\bin\app.exe` {
 		t.Fatalf("unexpected Windows go commands: build=%q start=%q", goRes.RecommendedBuild, goRes.RecommendedStart)
+	}
+
+	if _, err := InspectDirectory(`relative\path`); err == nil {
+		t.Fatalf("expected relative path to fail validation")
+	}
+	if _, err := InspectDirectory(`C:\Windows\System32`); err == nil {
+		t.Fatalf("expected Windows SystemRoot path to fail validation")
 	}
 }

@@ -3,10 +3,36 @@
 package siteapp
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"wdev/internal/config"
 )
+
+// ValidateProjectDir memvalidasi path direktori proyek absolut yang aman di Windows.
+func ValidateProjectDir(dir string) (string, error) {
+	p := strings.TrimSpace(dir)
+	if p == "" {
+		return "", fmt.Errorf("direktori proyek tidak boleh kosong")
+	}
+	if strings.ContainsAny(p, "\r\n\x00;\"'{}()$`|&<>") {
+		return "", fmt.Errorf("path direktori mengandung karakter terlarang")
+	}
+	p = filepath.FromSlash(p)
+	if !filepath.IsAbs(p) {
+		return "", fmt.Errorf("path direktori harus berupa path absolut (mis. C:\\wdev\\www\\app)")
+	}
+	clean := filepath.Clean(p)
+	if sysRoot := strings.TrimSpace(os.Getenv("SystemRoot")); sysRoot != "" {
+		sysClean := strings.ToLower(filepath.Clean(sysRoot))
+		cleanLow := strings.ToLower(clean)
+		if cleanLow == sysClean || strings.HasPrefix(cleanLow, sysClean+`\`) {
+			return "", fmt.Errorf("direktori sistem Windows (%s) tidak diizinkan sebagai folder proyek", sysRoot)
+		}
+	}
+	return clean, nil
+}
 
 func canonicalToolDirs() []string {
 	toolsDir := filepath.Join(config.WindowsBaseDir(), "tools")

@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"wdev/internal/config"
-	"wdev/internal/site"
 )
 
 const (
@@ -73,7 +72,7 @@ func FindTool(names ...string) string {
 // InspectDirectory memeriksa isi direktori proyek yang tervalidasi dan menyarankan
 // runtime, package manager, serta perintah build/start.
 func InspectDirectory(dir string) (*InspectResult, error) {
-	cleanDir, err := site.ValidateRootPath(dir)
+	cleanDir, err := ValidateProjectDir(dir)
 	if err != nil {
 		return nil, err
 	}

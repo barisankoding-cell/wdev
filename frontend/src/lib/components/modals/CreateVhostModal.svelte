@@ -207,15 +207,17 @@
 	});
 
 	const metaSubtitle = $derived.by(() => {
-		const dom = effectiveDomain || (isLocal ? '<domain>.test' : '<domain>');
+		const dom = effectiveDomain || (isLocal ? (cp.isWinDev ? '<domain>.localhost' : '<domain>.test') : '<domain>');
 		const portDisplay = proxyPortStr.trim() || '3100';
 		const targetDesc = isManagedApp
-			? `systemd → 127.0.0.1:${portDisplay}`
+			? `${cp.isWinDev ? 'wdev-app' : 'systemd'} → 127.0.0.1:${portDisplay}`
 			: isProxy
 				? `http://127.0.0.1:${proxyPortStr.trim() || '3000'}`
 				: rootPath.trim()
 					? rootPath.trim()
-					: `/var/www/${effectiveDomain || '<domain>'}`;
+					: cp.isWinDev
+						? `C:\\wdev\\www\\${effectiveDomain || '<domain>'}`
+						: `/var/www/${effectiveDomain || '<domain>'}`;
 		if (isEdge) {
 			return t('webstack.createModal.subtitleEdge', {
 				domain: dom,
@@ -255,18 +257,27 @@
 
 	function applyManagedAppDefaults(rt: 'nodejs' | 'go' | 'rust', onlyIfEmpty = true) {
 		if (rt === 'nodejs') {
-			if (!onlyIfEmpty || !startCommand.trim()) startCommand = 'pnpm run start';
+			if (!onlyIfEmpty || !startCommand.trim()) {
+				startCommand = cp.isWinDev ? 'npm run start' : 'pnpm run start';
+			}
 		} else if (rt === 'go') {
-			if (!onlyIfEmpty || !buildCommand.trim()) buildCommand = 'go build -o ./bin/app .';
-			if (!onlyIfEmpty || !startCommand.trim()) startCommand = './bin/app';
+			if (!onlyIfEmpty || !buildCommand.trim()) {
+				buildCommand = cp.isWinDev ? 'go build -o .\\bin\\app.exe .' : 'go build -o ./bin/app .';
+			}
+			if (!onlyIfEmpty || !startCommand.trim()) {
+				startCommand = cp.isWinDev ? '.\\bin\\app.exe' : './bin/app';
+			}
 		} else if (rt === 'rust') {
 			if (!onlyIfEmpty || !buildCommand.trim()) buildCommand = 'cargo build --release';
-			if (!onlyIfEmpty || !startCommand.trim()) startCommand = './target/release/app';
+			if (!onlyIfEmpty || !startCommand.trim()) {
+				startCommand = cp.isWinDev ? '.\\target\\release\\app.exe' : './target/release/app';
+			}
 		}
 		runBuildNow = Boolean(buildCommand.trim());
 	}
 
 	async function loadRunUsers() {
+		if (cp.isWinDev) return;
 		runUsersLoading = true;
 		try {
 			const res = await api.getSiteRunUsers();
@@ -561,7 +572,7 @@
 			? {
 					build_command: buildCommand.trim(),
 					start_command: startCommand.trim(),
-					...(runUser.trim() ? { run_user: runUser.trim() } : {}),
+					...(!cp.isWinDev && runUser.trim() ? { run_user: runUser.trim() } : {}),
 					auto_start: autoStart,
 					run_build_now: runBuildNow && Boolean(buildCommand.trim()),
 					use_project_env: useProjectEnv
@@ -914,7 +925,7 @@
 										id="site-domain"
 										name="domain"
 										class="h-11 text-base sm:h-9 sm:text-sm"
-										placeholder={isLocal ? t('webstack.createModal.domainPlaceholderLocal') : t('webstack.createModal.domainPlaceholderPublic')}
+										placeholder={isLocal ? (cp.isWinDev ? 'proyekanda.localhost' : t('webstack.createModal.domainPlaceholderLocal')) : t('webstack.createModal.domainPlaceholderPublic')}
 										autocorrect="off"
 										autocapitalize="none"
 										spellcheck={false}
@@ -938,7 +949,7 @@
 									{:else if isVPS}
 										{t('webstack.createModal.domainDescVpsMain')}
 									{:else}
-										{t('webstack.createModal.domainDescLocal1')}<code>.test</code>{t('webstack.createModal.domainDescLocal2')}
+										{t('webstack.createModal.domainDescLocal1')}<code>{cp.isWinDev ? '.localhost' : '.test'}</code>{t('webstack.createModal.domainDescLocal2')}
 									{/if}
 								</Field.FieldDescription>
 								{#if domainInvalid}
@@ -1095,11 +1106,11 @@
 											name="root_path"
 											class="h-11 min-w-0 flex-1 font-mono text-base sm:h-9 sm:text-xs"
 											placeholder={isManagedApp
-												? '/home/dietpi/apps/my-app'
+												? (cp.isWinDev ? 'C:\\wdev\\www\\my-app' : '/home/dietpi/apps/my-app')
 												: effectiveDomain
-													? `/var/www/${effectiveDomain}`
+													? (cp.isWinDev ? `C:\\wdev\\www\\${effectiveDomain}` : `/var/www/${effectiveDomain}`)
 													: isLocal
-														? t('webstack.createModal.placeholderDocRootLocal')
+														? (cp.isWinDev ? 'C:\\wdev\\www\\proyekanda.localhost' : t('webstack.createModal.placeholderDocRootLocal'))
 														: t('webstack.createModal.placeholderDocRootPublic')}
 											autocorrect="off"
 											autocapitalize="none"
@@ -1187,11 +1198,15 @@
 									{/if}
 									<Field.FieldDescription>
 										{#if isManagedApp}
-											{t('webstack.createModal.rootDescApp1')}<code>package.json</code>{t('webstack.createModal.rootDescApp2')}<code>go.mod</code>{t('webstack.createModal.rootDescAppOr')}<code>Cargo.toml</code>{t('webstack.createModal.rootDescApp3')}<code>/home</code>, <code>/var/www</code>, <code>/srv</code>{t('webstack.createModal.rootDescAppOr')}<code>/mnt</code>{t('webstack.createModal.rootDescApp4')}
+											{#if cp.isWinDev}
+												{t('webstack.createModal.rootDescApp1')}<code>package.json</code>{t('webstack.createModal.rootDescApp2')}<code>go.mod</code>{t('webstack.createModal.rootDescAppOr')}<code>Cargo.toml</code>.
+											{:else}
+												{t('webstack.createModal.rootDescApp1')}<code>package.json</code>{t('webstack.createModal.rootDescApp2')}<code>go.mod</code>{t('webstack.createModal.rootDescAppOr')}<code>Cargo.toml</code>{t('webstack.createModal.rootDescApp3')}<code>/home</code>, <code>/var/www</code>, <code>/srv</code>{t('webstack.createModal.rootDescAppOr')}<code>/mnt</code>{t('webstack.createModal.rootDescApp4')}
+											{/if}
 										{:else}
-											{t('webstack.createModal.rootDescWeb1')}<code>/var/www/&lt;domain&gt;</code>{t('webstack.createModal.rootDescWeb2')}<strong>{t('webstack.createModal.rootDescWebBold')}</strong>{t('webstack.createModal.rootDescWeb3')}
+											{t('webstack.createModal.rootDescWeb1')}<code>{cp.isWinDev ? 'C:\\wdev\\www\\<domain>' : '/var/www/<domain>'}</code>{t('webstack.createModal.rootDescWeb2')}<strong>{t('webstack.createModal.rootDescWebBold')}</strong>{t('webstack.createModal.rootDescWeb3')}
 											{#if !isStatic}
-												<code>/public</code>{t('webstack.createModal.rootDescWeb4')}
+												<code>{cp.isWinDev ? '\\public' : '/public'}</code>{t('webstack.createModal.rootDescWeb4')}
 											{/if}
 										{/if}
 									</Field.FieldDescription>
@@ -1253,9 +1268,9 @@
 										name="build_command"
 										class="h-11 font-mono text-base sm:h-9 sm:text-xs"
 										placeholder={framework === 'nodejs'
-											? 'pnpm install && pnpm run build'
+											? (cp.isWinDev ? 'npm install && npm run build' : 'pnpm install && pnpm run build')
 											: framework === 'go'
-												? 'go build -o ./bin/app .'
+												? (cp.isWinDev ? 'go build -o .\\bin\\app.exe .' : 'go build -o ./bin/app .')
 												: 'cargo build --release'}
 										autocorrect="off"
 										autocapitalize="none"
@@ -1271,16 +1286,16 @@
 								</Field.Field>
 
 								<Field.Field class="min-w-0 sm:col-span-2">
-									<Field.FieldLabel for="site-start-cmd">{t('webstack.createModal.startCmdLabel1')}<code>ExecStart</code>{t('webstack.createModal.startCmdLabel2')}</Field.FieldLabel>
+									<Field.FieldLabel for="site-start-cmd">{t('webstack.createModal.startCmdLabel1')}<code>{cp.isWinDev ? 'Start' : 'ExecStart'}</code>{t('webstack.createModal.startCmdLabel2')}</Field.FieldLabel>
 									<Input
 										id="site-start-cmd"
 										name="start_command"
 										class="h-11 font-mono text-base sm:h-9 sm:text-xs"
 										placeholder={framework === 'nodejs'
-											? t('webstack.createModal.placeholderNodeStart')
+											? (cp.isWinDev ? 'npm run start / npm run dev' : t('webstack.createModal.placeholderNodeStart'))
 											: framework === 'go'
-												? './bin/app'
-												: './target/release/app'}
+												? (cp.isWinDev ? '.\\bin\\app.exe' : './bin/app')
+												: (cp.isWinDev ? '.\\target\\release\\app.exe' : './target/release/app')}
 										autocorrect="off"
 										autocapitalize="none"
 										spellcheck={false}
@@ -1288,7 +1303,7 @@
 										required
 									/>
 									<Field.FieldDescription>
-										{t('webstack.createModal.startCmdDesc1')}<code>systemd</code>{t('webstack.createModal.startCmdDesc2')}<code>$PORT</code>{t('webstack.createModal.startCmdDesc3')}<code>pnpm run dev -- --port $PORT</code>{t('webstack.createModal.startCmdDesc4')}
+										{t('webstack.createModal.startCmdDesc1')}<code>{cp.isWinDev ? 'wdev-win' : 'systemd'}</code>{t('webstack.createModal.startCmdDesc2')}<code>$PORT</code>{t('webstack.createModal.startCmdDesc3')}<code>{cp.isWinDev ? 'npm run dev -- --port $PORT' : 'pnpm run dev -- --port $PORT'}</code>{t('webstack.createModal.startCmdDesc4')}
 									</Field.FieldDescription>
 								</Field.Field>
 
@@ -1296,7 +1311,7 @@
 									<div class="flex items-center justify-between gap-3">
 										<div class="flex min-w-0 flex-1 flex-col gap-0.5">
 											<span class="text-xs font-medium text-foreground">{t('webstack.createModal.autoStartTitle')}</span>
-											<span class="text-[11px] text-muted-foreground">{t('webstack.createModal.autoStartDesc1')}<code>systemctl enable</code>{t('webstack.createModal.autoStartDesc2')}</span>
+											<span class="text-[11px] text-muted-foreground">{t('webstack.createModal.autoStartDesc1')}<code>{cp.isWinDev ? 'wdev-win autostart' : 'systemctl enable'}</code>{t('webstack.createModal.autoStartDesc2')}</span>
 										</div>
 										<Switch class="shrink-0" bind:checked={autoStart} aria-label={t('webstack.createModal.autoStartAria')} />
 									</div>
@@ -1322,11 +1337,11 @@
 											</span>
 											<span class="text-[11px] break-words text-muted-foreground">
 												{#if useProjectEnv}
-													<code>systemd</code>{t('webstack.createModal.useProjectEnvOn1')}<code class="break-all">{rootPath.trim() ? `${rootPath.trim().replace(/\/+$/, '')}/.env` : '<folder>/.env'}</code>{t('webstack.createModal.useProjectEnvOn2')}
+													<code>{cp.isWinDev ? 'wdev-win' : 'systemd'}</code>{t('webstack.createModal.useProjectEnvOn1')}<code class="break-all">{rootPath.trim() ? `${rootPath.trim().replace(/[\\/]+$/, '')}${cp.isWinDev ? '\\' : '/'}.env` : `<folder>${cp.isWinDev ? '\\' : '/'}.env`}</code>{t('webstack.createModal.useProjectEnvOn2')}
 												{:else if inspectResult?.has_dot_env}
-													{t('webstack.createModal.useProjectEnvDetected1')}<code>.env</code>{t('webstack.createModal.useProjectEnvDetected2', { count: inspectResult.dot_env_var_count ?? 0 })}<code>.env</code>{t('webstack.createModal.useProjectEnvDetected3')}<code>/etc/wdev/apps/</code>.
+													{t('webstack.createModal.useProjectEnvDetected1')}<code>.env</code>{t('webstack.createModal.useProjectEnvDetected2', { count: inspectResult.dot_env_var_count ?? 0 })}<code>.env</code>{t('webstack.createModal.useProjectEnvDetected3')}<code>{cp.isWinDev ? '%APPDATA%\\wdev\\apps\\' : '/etc/wdev/apps/'}</code>.
 												{:else}
-													{t('webstack.createModal.useProjectEnvOff1')}<code>.env</code>{t('webstack.createModal.useProjectEnvOff2')}<code>/etc/wdev/apps/</code> (<code>0600</code>){t('webstack.createModal.useProjectEnvOff3')}
+													{t('webstack.createModal.useProjectEnvOff1')}<code>.env</code>{t('webstack.createModal.useProjectEnvOff2')}<code>{cp.isWinDev ? '%APPDATA%\\wdev\\apps\\' : '/etc/wdev/apps/'}</code> (<code>0600</code>){t('webstack.createModal.useProjectEnvOff3')}
 												{/if}
 											</span>
 										</div>
@@ -1334,6 +1349,7 @@
 									</div>
 								</div>
 
+								{#if !cp.isWinDev}
 								<Collapsible.Root bind:open={advancedAppOpen} class="sm:col-span-2">
 									<Collapsible.Trigger class="flex w-full items-center justify-between rounded-md border bg-muted/20 px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-muted/40 hover:text-foreground">
 										<span class="flex min-w-0 items-center gap-1.5">
@@ -1468,6 +1484,7 @@
 										</Field.Field>
 									</Collapsible.Content>
 								</Collapsible.Root>
+								{/if}
 							{/if}
 						</Field.FieldGroup>
 					</Field.FieldSet>

@@ -340,7 +340,7 @@
 				<StatusBadge tone={statusTone} label={statusText} />
 			</div>
 			<Dialog.Description class="break-all font-mono text-[11px] sm:truncate sm:text-xs">
-				{app?.service_name ? `${app.service_name}.service` : ''}
+				{app?.service_name ? (cp.isWinDev ? app.service_name : `${app.service_name}.service`) : ''}
 				{app?.port ? ` · 127.0.0.1:${app.port}` : ''}
 			</Dialog.Description>
 		</Dialog.Header>
@@ -424,8 +424,8 @@
 
 					<div class="grid min-w-0 gap-3 rounded-lg border bg-card p-3 sm:grid-cols-2 sm:p-3.5">
 						<div class="flex min-w-0 flex-col gap-1">
-							<span class="text-[11px] font-medium text-muted-foreground">{t('webstack.manageModal.unitSystemd')}</span>
-							<code class="break-all font-mono text-xs text-foreground">{app?.service_name}.service</code>
+							<span class="text-[11px] font-medium text-muted-foreground">{cp.isWinDev ? 'Windows App Unit' : t('webstack.manageModal.unitSystemd')}</span>
+							<code class="break-all font-mono text-xs text-foreground">{cp.isWinDev ? app?.service_name : `${app?.service_name}.service`}</code>
 						</div>
 						<div class="flex min-w-0 flex-col gap-1">
 							<span class="text-[11px] font-medium text-muted-foreground">{t('webstack.manageModal.reverseProxyTarget')}</span>
@@ -462,7 +462,7 @@
 
 					<div class="flex items-center justify-between gap-3 rounded-lg border bg-muted/30 p-3 sm:p-3.5">
 						<div class="flex min-w-0 flex-1 flex-col gap-0.5">
-							<span class="text-xs font-medium sm:text-sm">{t('webstack.manageModal.bootAutostart1')}<code>systemd enable</code>{t('webstack.manageModal.bootAutostart2')}</span>
+							<span class="text-xs font-medium sm:text-sm">{t('webstack.manageModal.bootAutostart1')}<code>{cp.isWinDev ? 'wdev-win autostart' : 'systemd enable'}</code>{t('webstack.manageModal.bootAutostart2')}</span>
 							<span class="text-[11px] text-muted-foreground sm:text-xs">
 								{t('webstack.manageModal.bootAutostartDesc')}
 							</span>
@@ -485,7 +485,7 @@
 							{#if envIsProject}
 								{t('webstack.manageModal.envProjectDesc1')}<code class="font-mono break-all">{envFile || app?.env_file}</code>{t('webstack.manageModal.envProjectDesc2')}<code>PORT</code>{t('webstack.manageModal.envProjectDesc3')}
 							{:else}
-								{t('webstack.manageModal.envManagedDesc1')}<code class="font-mono break-all">{envFile || app?.env_file || '/etc/wdev/apps/...'}</code>{t('webstack.manageModal.envManagedDesc2')}<code>PORT</code>{t('webstack.manageModal.envManagedDesc3')}<code>{app?.port}</code>{t('webstack.manageModal.envManagedDesc4')}
+								{t('webstack.manageModal.envManagedDesc1')}<code class="font-mono break-all">{envFile || app?.env_file || (cp.isWinDev ? '%APPDATA%\\wdev\\apps\\...' : '/etc/wdev/apps/...')}</code>{t('webstack.manageModal.envManagedDesc2')}<code>PORT</code>{t('webstack.manageModal.envManagedDesc3')}<code>{app?.port}</code>{t('webstack.manageModal.envManagedDesc4')}
 							{/if}
 						</Alert.Description>
 					</Alert.Root>

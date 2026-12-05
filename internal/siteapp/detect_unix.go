@@ -2,6 +2,13 @@
 
 package siteapp
 
+import "wdev/internal/site"
+
+// ValidateProjectDir memvalidasi path direktori proyek pada sistem Unix.
+func ValidateProjectDir(dir string) (string, error) {
+	return site.ValidateRootPath(dir)
+}
+
 func canonicalToolDirs() []string {
 	return []string{
 		"/usr/local/bin",

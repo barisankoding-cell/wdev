@@ -538,6 +538,8 @@ func (e *Engine) InstallComponent(ctx context.Context, cb LogCallback, component
 		return nil
 	case "audit-fix":
 		return e.AuditAndRepairToolchain(ctx, cb)
+	case "sync-hosts":
+		return e.SyncHostsAndSSL(cb)
 	case "php-stack", "webstack":
 		for _, fn := range []func() error{
 			func() error { return e.installNginx(ctx, cb, "") },

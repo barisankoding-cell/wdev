@@ -4,13 +4,19 @@ package windev
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -1680,5 +1686,526 @@ func TestAndroidSDKSwitcherAndActiveAPIPersistence(t *testing.T) {
 	joinedPaths := strings.ToLower(strings.Join(pathDirs, ";"))
 	if !strings.Contains(joinedPaths, strings.ToLower(filepath.Join(sdkDir, "platform-tools"))) {
 		t.Fatalf("expected desiredUserPathDirs to include platform-tools, got %v", pathDirs)
+	}
+}
+
+func testFreeLocalPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen free port: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+func TestInspectSiteDirAcceptsFrontendPathAndWindowsDirs(t *testing.T) {
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	t.Setenv("PATH", filepath.Join(sysRoot, "System32"))
+
+	eng := newTestEngine(t)
+	srv := NewServer(eng)
+
+	appDir := filepath.Join(eng.paths.WebRootBase, "my node app")
+	if err := os.MkdirAll(appDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "package.json"), []byte(`{"name":"demo-node","scripts":{"start":"node server.js","build":"echo ok"}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	hintPort := testFreeLocalPort(t)
+	if err := os.WriteFile(filepath.Join(appDir, ".env"), []byte(fmt.Sprintf("PORT=%d\nNODE_ENV=development\n", hintPort)), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	body, _ := json.Marshal(map[string]string{"path": appDir})
+	req := httptest.NewRequest(http.MethodPost, "/api/sites/inspect-dir", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("inspect-dir failed: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Inspect struct {
+			Detected         bool   `json:"detected"`
+			Runtime          string `json:"runtime"`
+			HasDotEnv        bool   `json:"has_dot_env"`
+			DetectedPortHint int    `json:"detected_port_hint"`
+		} `json:"inspect"`
+		SuggestedPort    int    `json:"suggested_port"`
+		PortConflictHint string `json:"port_conflict_hint"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal inspect resp: %v", err)
+	}
+	if !resp.Inspect.Detected || resp.Inspect.Runtime != "nodejs" || !resp.Inspect.HasDotEnv {
+		t.Fatalf("unexpected inspect payload: %+v", resp.Inspect)
+	}
+	if resp.SuggestedPort != hintPort || resp.PortConflictHint != "" {
+		t.Fatalf("expected suggested_port=%d without conflict, got port=%d hint=%q", hintPort, resp.SuggestedPort, resp.PortConflictHint)
+	}
+
+	// Reserved port in .env (e.g. 3200 panel port) must produce port_conflict_hint and fallback free port.
+	if err := os.WriteFile(filepath.Join(appDir, ".env"), []byte("PORT=3200\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req2 := httptest.NewRequest(http.MethodPost, "/api/sites/inspect-dir", bytes.NewReader(body))
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("inspect-dir reserved check failed: %d %s", rec2.Code, rec2.Body.String())
+	}
+	var resp2 struct {
+		SuggestedPort    int    `json:"suggested_port"`
+		PortConflictHint string `json:"port_conflict_hint"`
+	}
+	_ = json.Unmarshal(rec2.Body.Bytes(), &resp2)
+	if resp2.SuggestedPort == 3200 || resp2.SuggestedPort <= 0 || resp2.PortConflictHint == "" {
+		t.Fatalf("expected conflict hint and fallback port for 3200, got %+v", resp2)
+	}
+}
+
+func TestManagedAppPortValidationNoPlaceholderAndProxyVHost(t *testing.T) {
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	t.Setenv("PATH", filepath.Join(sysRoot, "System32"))
+
+	eng := newTestEngine(t)
+	srv := NewServer(eng)
+
+	// 1. Plain reverse proxy VHost (for manual Node/Go/Rust server) rejects port 0 or reserved port.
+	badProxy, _ := json.Marshal(map[string]any{
+		"domain":     "manual.localhost",
+		"framework":  "proxy",
+		"proxy_port": 3200,
+	})
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/sites", bytes.NewReader(badProxy))
+	recBad := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recBad, reqBad)
+	if recBad.Code == http.StatusOK {
+		t.Fatalf("expected reserved port 3200 to be rejected, got 200")
+	}
+
+	p1 := testFreeLocalPort(t)
+	goodProxy, _ := json.Marshal(map[string]any{
+		"domain":     "manual.localhost",
+		"framework":  "proxy",
+		"proxy_port": p1,
+	})
+	reqGood := httptest.NewRequest(http.MethodPost, "/api/sites", bytes.NewReader(goodProxy))
+	recGood := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recGood, reqGood)
+	if recGood.Code != http.StatusOK {
+		t.Fatalf("expected proxy VHost create 200, got %d: %s", recGood.Code, recGood.Body.String())
+	}
+	confBytes, err := os.ReadFile(filepath.Join(eng.paths.NginxSitesEnable, "manual.localhost.conf"))
+	if err != nil {
+		t.Fatalf("read proxy conf: %v", err)
+	}
+	if !strings.Contains(string(confBytes), fmt.Sprintf("proxy_pass http://127.0.0.1:%d;", p1)) {
+		t.Fatalf("expected proxy_pass for port %d in:\n%s", p1, string(confBytes))
+	}
+
+	// 2. Duplicate port across VHosts must be rejected.
+	dupDir := filepath.Join(eng.paths.WebRootBase, "node-dup")
+	_ = os.MkdirAll(dupDir, 0755)
+	dupPayload, _ := json.Marshal(map[string]any{
+		"domain":     "dup.localhost",
+		"framework":  "nodejs",
+		"root_path":  dupDir,
+		"proxy_port": p1,
+		"app_config": map[string]any{
+			"start_command": "node server.js",
+			"auto_start":    false,
+		},
+	})
+	reqDup := httptest.NewRequest(http.MethodPost, "/api/sites", bytes.NewReader(dupPayload))
+	recDup := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recDup, reqDup)
+	if recDup.Code == http.StatusOK {
+		t.Fatalf("expected duplicate port %d to be rejected", p1)
+	}
+
+	// 3. Port placeholder expansion ($PORT & ${PORT}) must not corrupt $PORTFOLIO.
+	gotCmd := expandWindowsPortVars("npm run dev -- --port $PORT --alt=${PORT} --keep=$PORTFOLIO", 3456)
+	wantCmd := "npm run dev -- --port 3456 --alt=3456 --keep=$PORTFOLIO"
+	if gotCmd != wantCmd {
+		t.Fatalf("expandWindowsPortVars = %q, want %q", gotCmd, wantCmd)
+	}
+}
+
+func TestManagedAppWindowsGoBuildStartEnvSyncLogsAndEdit(t *testing.T) {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("go binary not in PATH; skipping live Go Managed App test")
+	}
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	t.Setenv("PATH", filepath.Dir(goBin)+";"+filepath.Join(sysRoot, "System32"))
+
+	eng := newTestEngine(t)
+	srv := NewServer(eng)
+	defer srv.Close()
+
+	appDir := filepath.Join(eng.paths.WebRootBase, "go-live-app")
+	if err := os.MkdirAll(appDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "go.mod"), []byte("module example.com/golive\n\ngo 1.21\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mainGo := `package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+)
+
+func main() {
+	port := os.Getenv("PORT")
+	greeting := os.Getenv("GREETING")
+	if greeting == "" {
+		greeting = "OK"
+	}
+	fmt.Printf("LISTENING port=%s\n", port)
+	_ = http.ListenAndServe("127.0.0.1:"+port, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "%s:%s", greeting, port)
+	}))
+}
+`
+	if err := os.WriteFile(filepath.Join(appDir, "main.go"), []byte(mainGo), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	port1 := testFreeLocalPort(t)
+	createBody, _ := json.Marshal(map[string]any{
+		"domain":      "golive.localhost",
+		"framework":   "go",
+		"root_path":   appDir,
+		"proxy_port":  port1,
+		"ssl_enabled": false,
+		"app_config": map[string]any{
+			// Deliberately omit .exe to verify extensionless Go PE execution works on Windows too.
+			"build_command":   "go build -o ./bin/app .",
+			"start_command":   "./bin/app",
+			"auto_start":      true,
+			"run_build_now":   true,
+			"use_project_env": false,
+		},
+	})
+	recCreate := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recCreate, httptest.NewRequest(http.MethodPost, "/api/sites", bytes.NewReader(createBody)))
+	if recCreate.Code != http.StatusOK {
+		t.Fatalf("create go managed app failed: %d %s", recCreate.Code, recCreate.Body.String())
+	}
+	var createResp map[string]any
+	_ = json.Unmarshal(recCreate.Body.Bytes(), &createResp)
+	if createResp["build_task_id"] == nil {
+		t.Fatalf("expected build_task_id in create response, got %v", createResp)
+	}
+
+	// Managed App creation must NOT create index.php in project folder.
+	if fileExists(filepath.Join(appDir, "index.php")) {
+		t.Fatalf("did not expect index.php placeholder inside Managed App directory")
+	}
+
+	// Wait for background build+start task to finish.
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		active, _ := eng.runner.GetActiveTaskSnapshot()
+		if active == nil {
+			tasks, _ := eng.store.ListRecentTasks(5)
+			if len(tasks) > 0 && tasks[0].Status != "running" {
+				if tasks[0].Status != "success" {
+					t.Fatalf("build task failed: %+v", tasks[0])
+				}
+				break
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// Verify running process responds on port1.
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", port1))
+	if err != nil {
+		t.Fatalf("GET running Go app failed: %v\nlogs:\n%s", err, eng.ReadAppLogs("golive.localhost", 50))
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(bodyBytes) != fmt.Sprintf("OK:%d", port1) {
+		t.Fatalf("unexpected Go app response %q", string(bodyBytes))
+	}
+
+	// Verify ListSites reports active status, PID, and memory.
+	sites, err := eng.ListSites()
+	if err != nil || len(sites) != 1 || sites[0].AppStatus == nil || sites[0].AppStatus.ActiveState != "active" || sites[0].AppStatus.MainPID <= 0 {
+		t.Fatalf("unexpected ListSites status: %+v err=%v", sites, err)
+	}
+
+	// Verify live log stream outputs JSON frames expected by ManageSiteAppModal.
+	streamCtx, streamCancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer streamCancel()
+	streamReq := httptest.NewRequest(http.MethodGet, "/api/sites/app/logs/stream?domain=golive.localhost", nil).WithContext(streamCtx)
+	streamRec := httptest.NewRecorder()
+	doneStream := make(chan struct{})
+	go func() {
+		defer close(doneStream)
+		srv.Handler().ServeHTTP(streamRec, streamReq)
+	}()
+	<-doneStream
+	sc := bufio.NewScanner(strings.NewReader(streamRec.Body.String()))
+	var sawLogJSON bool
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var evt struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &evt); err != nil {
+			t.Fatalf("expected JSON SSE frame in logs stream, got %q: %v", line, err)
+		}
+		if evt.Type == "log" && strings.Contains(evt.Message, "LISTENING port="+strconv.Itoa(port1)) {
+			sawLogJSON = true
+		}
+	}
+	if !sawLogJSON {
+		t.Fatalf("expected JSON log frame with LISTENING line, got:\n%s", streamRec.Body.String())
+	}
+
+	// Verify enable/disable autostart actions succeed.
+	for _, tc := range []struct {
+		action string
+		want   bool
+	}{
+		{"disable", false},
+		{"enable", true},
+	} {
+		actBody, _ := json.Marshal(map[string]string{"domain": "golive.localhost", "action": tc.action})
+		recAct := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recAct, httptest.NewRequest(http.MethodPost, "/api/sites/app/action", bytes.NewReader(actBody)))
+		if recAct.Code != http.StatusOK {
+			t.Fatalf("action %s failed: %d %s", tc.action, recAct.Code, recAct.Body.String())
+		}
+		var actResp struct {
+			AppStatus SiteAppRuntimeSnapshot `json:"app_status"`
+		}
+		_ = json.Unmarshal(recAct.Body.Bytes(), &actResp)
+		if actResp.AppStatus.Enabled != tc.want {
+			t.Fatalf("after %s expected enabled=%v, got %v", tc.action, tc.want, actResp.AppStatus.Enabled)
+		}
+	}
+
+	// Verify PUT /api/sites/app/env in raw mode WITHOUT 'mode' field syncs PORT + restarts app!
+	port2 := testFreeLocalPort(t)
+	envPayload, _ := json.Marshal(map[string]any{
+		"domain":  "golive.localhost",
+		"raw":     fmt.Sprintf("PORT=%d\nGREETING=HALO\n", port2),
+		"restart": true,
+	})
+	recEnv := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recEnv, httptest.NewRequest(http.MethodPut, "/api/sites/app/env", bytes.NewReader(envPayload)))
+	if recEnv.Code != http.StatusOK {
+		t.Fatalf("PUT /api/sites/app/env failed: %d %s", recEnv.Code, recEnv.Body.String())
+	}
+	var envResp map[string]any
+	_ = json.Unmarshal(recEnv.Body.Bytes(), &envResp)
+	if int(envResp["port_synced"].(float64)) != port2 {
+		t.Fatalf("expected port_synced=%d, got %v", port2, envResp)
+	}
+	resp2, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", port2))
+	if err != nil {
+		t.Fatalf("GET after env port sync failed: %v", err)
+	}
+	b2, _ := io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+	if string(b2) != fmt.Sprintf("HALO:%d", port2) {
+		t.Fatalf("expected HALO:%d after env save, got %q", port2, string(b2))
+	}
+
+	// Verify rebuild while app is running stops binary first (preventing lock) and restarts cleanly.
+	buildBody, _ := json.Marshal(map[string]any{"domain": "golive.localhost", "restart": true})
+	recBuild := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recBuild, httptest.NewRequest(http.MethodPost, "/api/sites/app/build", bytes.NewReader(buildBody)))
+	if recBuild.Code != http.StatusAccepted {
+		t.Fatalf("POST /api/sites/app/build failed: %d %s", recBuild.Code, recBuild.Body.String())
+	}
+	deadline2 := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline2) {
+		active, _ := eng.runner.GetActiveTaskSnapshot()
+		if active == nil {
+			tasks, _ := eng.store.ListRecentTasks(5)
+			if len(tasks) > 0 && tasks[0].Status != "running" {
+				if tasks[0].Status != "success" {
+					t.Fatalf("rebuild while running failed: %+v", tasks[0])
+				}
+				break
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// Verify PUT /api/sites/{domain} updates app port and cleans up when switched to static.
+	port3 := testFreeLocalPort(t)
+	editBody, _ := json.Marshal(map[string]any{
+		"domain":      "golive.localhost",
+		"framework":   "go",
+		"root_path":   appDir,
+		"proxy_port":  port3,
+		"ssl_enabled": false,
+		"app_config": map[string]any{
+			"build_command":   "go build -o ./bin/app .",
+			"start_command":   "./bin/app",
+			"auto_start":      true,
+			"run_build_now":   false,
+			"use_project_env": false,
+		},
+	})
+	recEdit := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recEdit, httptest.NewRequest(http.MethodPut, "/api/sites/golive.localhost", bytes.NewReader(editBody)))
+	if recEdit.Code != http.StatusOK {
+		t.Fatalf("PUT /api/sites/golive.localhost failed: %d %s", recEdit.Code, recEdit.Body.String())
+	}
+	resp3, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", port3))
+	if err != nil {
+		t.Fatalf("GET after PUT edit port3 failed: %v", err)
+	}
+	b3, _ := io.ReadAll(resp3.Body)
+	_ = resp3.Body.Close()
+	if string(b3) != fmt.Sprintf("HALO:%d", port3) {
+		t.Fatalf("expected HALO:%d after PUT site edit, got %q", port3, string(b3))
+	}
+
+	// Delete site stops process and cleans DB without removing appDir.
+	recDel := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recDel, httptest.NewRequest(http.MethodDelete, "/api/sites/golive.localhost", nil))
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("DELETE site failed: %d %s", recDel.Code, recDel.Body.String())
+	}
+	if !dirExists(appDir) {
+		t.Fatalf("expected project directory %s preserved after delete", appDir)
+	}
+	if eng.procMgr.IsRunning("app:golive.localhost") {
+		t.Fatalf("expected running app stopped on DeleteSite")
+	}
+}
+
+func TestManagedAppWindowsNodeJSAndSyncHostsAndSwitchFromApp(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node binary not in PATH; skipping live Node.js Managed App test")
+	}
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	t.Setenv("PATH", filepath.Dir(nodeBin)+";"+filepath.Join(sysRoot, "System32"))
+
+	eng := newTestEngine(t)
+	hostsTmp := filepath.Join(eng.paths.BaseDir, "hosts.tmp")
+	if err := os.WriteFile(hostsTmp, []byte("127.0.0.1\tlocalhost\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	eng.paths.HostsFile = hostsTmp
+	srv := NewServer(eng)
+	defer srv.Close()
+
+	nodeDir := filepath.Join(eng.paths.WebRootBase, "node app space")
+	if err := os.MkdirAll(nodeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	serverJS := `const http = require('http');
+const idx = process.argv.indexOf('--port');
+const port = idx !== -1 ? Number(process.argv[idx + 1]) : Number(process.env.PORT);
+http.createServer((req, res) => res.end('NODE_OK:' + port)).listen(port, '127.0.0.1', () => {
+  console.log('NODE_READY:' + port);
+});
+`
+	if err := os.WriteFile(filepath.Join(nodeDir, "server.js"), []byte(serverJS), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "package.json"), []byte(`{"name":"node-space","scripts":{"start":"node server.js --port $PORT"}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	port1 := testFreeLocalPort(t)
+	createBody, _ := json.Marshal(map[string]any{
+		"domain":      "nodetest.test",
+		"framework":   "nodejs",
+		"root_path":   nodeDir,
+		"proxy_port":  port1,
+		"ssl_enabled": true,
+		"app_config": map[string]any{
+			"start_command":   "node server.js --port $PORT",
+			"auto_start":      true,
+			"run_build_now":   false,
+			"use_project_env": true,
+		},
+	})
+	recCreate := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recCreate, httptest.NewRequest(http.MethodPost, "/api/sites", bytes.NewReader(createBody)))
+	if recCreate.Code != http.StatusOK {
+		t.Fatalf("create nodejs app failed: %d %s", recCreate.Code, recCreate.Body.String())
+	}
+
+	// Wait briefly for node HTTP listener to come up.
+	var bodyText string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if resp, gErr := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", port1)); gErr == nil {
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			bodyText = string(b)
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if bodyText != fmt.Sprintf("NODE_OK:%d", port1) {
+		t.Fatalf("expected NODE_OK:%d, got %q (logs=%s)", port1, bodyText, eng.ReadAppLogs("nodetest.test", 30))
+	}
+
+	// Verify sync-hosts works via InstallComponent("sync-hosts") and recreates deleted cert + hosts entry.
+	_ = os.Remove(filepath.Join(eng.paths.CertsDir, "nodetest.test.pem"))
+	_ = os.WriteFile(hostsTmp, []byte("127.0.0.1\tlocalhost\r\n"), 0644)
+	var syncLogs []string
+	if err := eng.InstallComponent(t.Context(), func(l string) { syncLogs = append(syncLogs, l) }, "sync-hosts", ""); err != nil {
+		t.Fatalf("sync-hosts failed: %v", err)
+	}
+	if !fileExists(filepath.Join(eng.paths.CertsDir, "nodetest.test.pem")) {
+		t.Fatalf("expected sync-hosts to regenerate missing SSL cert")
+	}
+	hostsBytes, _ := os.ReadFile(hostsTmp)
+	if !strings.Contains(string(hostsBytes), "nodetest.test") {
+		t.Fatalf("expected sync-hosts to write nodetest.test into hosts, got:\n%s", string(hostsBytes))
+	}
+
+	// Switching VHost from nodejs to static must stop the app and remove site_apps record.
+	switchBody, _ := json.Marshal(map[string]any{
+		"domain":      "nodetest.test",
+		"framework":   "static",
+		"root_path":   nodeDir,
+		"ssl_enabled": false,
+	})
+	recSwitch := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recSwitch, httptest.NewRequest(http.MethodPut, "/api/sites/nodetest.test", bytes.NewReader(switchBody)))
+	if recSwitch.Code != http.StatusOK {
+		t.Fatalf("switch nodejs -> static failed: %d %s", recSwitch.Code, recSwitch.Body.String())
+	}
+	if eng.procMgr.IsRunning("app:nodetest.test") {
+		t.Fatalf("expected node app stopped after switching framework to static")
+	}
+	if app, _ := eng.store.GetSiteApp("nodetest.test"); app != nil {
+		t.Fatalf("expected site_apps cleaned up after switching to static, got %+v", app)
 	}
 }

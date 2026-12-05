@@ -772,7 +772,7 @@
 										<div class="flex flex-col gap-0.5">
 											<span class="font-medium text-foreground">127.0.0.1:{site.proxy_port}</span>
 											{#if site.app?.service_name}
-												<span class="truncate text-[11px] text-muted-foreground max-w-[200px] sm:max-w-xs" title={`${site.app.service_name}.service`}>
+												<span class="truncate text-[11px] text-muted-foreground max-w-[200px] sm:max-w-xs" title={cp.isWinDev ? site.app.service_name : `${site.app.service_name}.service`}>
 													{site.app.service_name}{isAppRunning(site) && site.app_status?.main_pid ? ` · ${t('webstack.page.pidPrefix', { pid: site.app_status.main_pid })}` : ''}
 												</span>
 											{/if}
@@ -1182,7 +1182,7 @@
 					<CpuIcon />
 					<Alert.Title>{t('webstack.page.deleteModal.systemdTitle')}</Alert.Title>
 					<Alert.Description class="min-w-0 text-xs">
-						{t('webstack.page.deleteModal.systemdDesc1')}<code class="break-all font-mono">{deleteTarget.app?.service_name || `wdev-app-${deleteTarget.domain}`}.service</code>{t('webstack.page.deleteModal.systemdDesc2')}<code>.env</code>{t('webstack.page.deleteModal.systemdDesc3')}<code class="font-mono break-all">{deleteTarget.root_path}</code>{t('webstack.page.deleteModal.systemdDesc4')}
+						{t('webstack.page.deleteModal.systemdDesc1')}<code class="break-all font-mono">{deleteTarget.app?.service_name || `wdev-app-${deleteTarget.domain}`}{cp.isWinDev ? '' : '.service'}</code>{t('webstack.page.deleteModal.systemdDesc2')}<code>.env</code>{t('webstack.page.deleteModal.systemdDesc3')}<code class="font-mono break-all">{deleteTarget.root_path}</code>{t('webstack.page.deleteModal.systemdDesc4')}
 					</Alert.Description>
 				</Alert.Root>
 			{/if}

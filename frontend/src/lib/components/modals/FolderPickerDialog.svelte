@@ -450,7 +450,7 @@
 			{/if}
 		</div>
 
-		<Dialog.Footer class="flex-col gap-2 pb-[env(safe-area-inset-bottom,0px)] sm:flex-row sm:items-center sm:justify-between sm:pb-0">
+		<Dialog.Footer class="shrink-0 flex-col gap-2 pb-[max(1rem,env(safe-area-inset-bottom,0px))] sm:flex-row sm:items-center sm:justify-between">
 			<div class="min-w-0 flex-1 text-left text-xs text-muted-foreground">
 				<span>{t('webstack.folderPicker.selectedLabel')}</span>
 				<code class="ml-1 inline-block max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-foreground align-bottom">

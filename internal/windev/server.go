@@ -15,7 +15,9 @@ import (
 	"time"
 	"wdev/internal/cloudflare"
 	"wdev/internal/runner"
+	"wdev/internal/site"
 	"wdev/internal/siteapp"
+	"wdev/internal/store"
 	"wdev/web"
 )
 
@@ -466,6 +468,16 @@ func (s *Server) handleServiceConfig(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusNotFound, "endpoint service-config tidak ditemukan")
 }
 
+type siteAppRequestPayload struct {
+	BuildCommand     string `json:"build_command"`
+	StartCommand     string `json:"start_command"`
+	AutoStart        *bool  `json:"auto_start"`
+	RunBuildNow      *bool  `json:"run_build_now"`
+	UseProjectEnv    *bool  `json:"use_project_env"`
+	ImportProjectEnv bool   `json:"import_project_env"`
+	InitialEnvRaw    string `json:"initial_env_raw"`
+}
+
 func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -478,49 +490,87 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		var req struct {
 			CreateSiteOptions
-			AppConfig *struct {
-				BuildCommand     string `json:"build_command"`
-				StartCommand     string `json:"start_command"`
-				AutoStart        *bool  `json:"auto_start"`
-				RunBuildNow      bool   `json:"run_build_now"`
-				UseProjectEnv    bool   `json:"use_project_env"`
-				ImportProjectEnv bool   `json:"import_project_env"`
-			} `json:"app_config"`
+			AppConfig *siteAppRequestPayload `json:"app_config"`
 		}
 		if err := decodeJSON(r, &req); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		cleanDom := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(req.Domain), "."))
+		req.Domain = cleanDom
 		fw := strings.ToLower(strings.TrimSpace(req.Framework))
-		if (fw == "nodejs" || fw == "go" || fw == "rust") && req.ProxyPort <= 0 {
-			if p, err := s.engine.SuggestFreePort(); err == nil {
-				req.ProxyPort = p
+		if fw == "" {
+			fw = "laravel"
+			req.Framework = fw
+		}
+
+		isManagedApp := store.IsManagedAppFramework(fw)
+		var autoStart, runBuildNow, useProjEnv bool
+		if isManagedApp {
+			if req.AppConfig == nil || strings.TrimSpace(req.AppConfig.StartCommand) == "" {
+				writeErr(w, http.StatusBadRequest, "start_command wajib diisi untuk Managed App")
+				return
+			}
+			if req.ProxyPort <= 0 {
+				if envPort := s.engine.DetectProjectEnvPort(req.RootPath); envPort > 0 && s.engine.ValidateSiteProxyTarget(fw, envPort, "") == nil {
+					req.ProxyPort = envPort
+				} else if p, err := s.engine.SuggestFreePort(); err == nil {
+					req.ProxyPort = p
+				} else {
+					writeErr(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+			}
+			autoStart = true
+			if req.AppConfig.AutoStart != nil {
+				autoStart = *req.AppConfig.AutoStart
+			}
+			runBuildNow = strings.TrimSpace(req.AppConfig.BuildCommand) != "" &&
+				(req.AppConfig.RunBuildNow == nil || *req.AppConfig.RunBuildNow)
+			if req.AppConfig.UseProjectEnv != nil {
+				useProjEnv = *req.AppConfig.UseProjectEnv
+			} else if cleanDir := strings.TrimSpace(req.RootPath); cleanDir != "" {
+				if fi, err := os.Stat(filepath.Join(filepath.Clean(cleanDir), ".env")); err == nil && !fi.IsDir() {
+					useProjEnv = true
+				}
 			}
 		}
+
 		if err := s.engine.CreateSite(req.CreateSiteOptions); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+
 		resp := map[string]any{"status": "created"}
-		if req.AppConfig != nil && strings.TrimSpace(req.AppConfig.StartCommand) != "" {
-			autoStart := true
-			if req.AppConfig.AutoStart != nil {
-				autoStart = *req.AppConfig.AutoStart
+		if isManagedApp {
+			app, err := s.engine.UpsertManagedAppWithOptions(ManagedAppOptions{
+				Domain:           cleanDom,
+				Runtime:          fw,
+				WorkingDir:       req.RootPath,
+				BuildCommand:     req.AppConfig.BuildCommand,
+				StartCommand:     req.AppConfig.StartCommand,
+				Port:             req.ProxyPort,
+				AutoStart:        autoStart,
+				UseProjectEnv:    useProjEnv,
+				ImportProjectEnv: req.AppConfig.ImportProjectEnv,
+				InitialEnvRaw:    req.AppConfig.InitialEnvRaw,
+				StartNow:         !runBuildNow && autoStart,
+			})
+			if err != nil {
+				_ = s.engine.DeleteSite(cleanDom)
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
 			}
-			app, err := s.engine.UpsertManagedApp(
-				req.Domain, fw, req.RootPath,
-				req.AppConfig.BuildCommand, req.AppConfig.StartCommand,
-				req.ProxyPort, autoStart, req.AppConfig.UseProjectEnv, nil,
-			)
-			if err == nil {
-				resp["app"] = app
-			}
-			if req.AppConfig.RunBuildNow && strings.TrimSpace(req.AppConfig.BuildCommand) != "" {
-				dom := req.Domain
-				tid, _ := s.engine.runner.StartNativeTask("build "+dom, func(ctx context.Context, cb func(string)) error {
-					return s.engine.BuildApp(ctx, cb, dom)
+			resp["app"] = app
+			if runBuildNow {
+				tid, bErr := s.engine.runner.StartNativeTask("build "+cleanDom, func(ctx context.Context, cb func(string)) error {
+					return s.engine.BuildAndRestartApp(ctx, cb, cleanDom, true)
 				})
-				resp["build_task_id"] = tid
+				if bErr != nil {
+					resp["build_error"] = bErr.Error()
+				} else {
+					resp["build_task_id"] = tid
+				}
 			}
 		}
 		writeJSON(w, http.StatusOK, resp)
@@ -530,25 +580,193 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSiteByDomain(w http.ResponseWriter, r *http.Request) {
-	domain := strings.TrimPrefix(r.URL.Path, "/api/sites/")
-	domain = strings.TrimSpace(strings.Trim(domain, "/"))
+	domain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/sites/"), "/")), "."))
 	if domain == "" {
 		writeErr(w, http.StatusBadRequest, "domain wajib diisi")
 		return
 	}
 	switch r.Method {
-	case http.MethodPut:
-		var req CreateSiteOptions
+	case http.MethodGet:
+		siteView, ok := s.engine.GetSiteView(domain)
+		if !ok {
+			writeErr(w, http.StatusNotFound, "virtual host tidak ditemukan")
+			return
+		}
+		writeJSON(w, http.StatusOK, siteView)
+	case http.MethodPut, http.MethodPatch:
+		var req struct {
+			CreateSiteOptions
+			AppConfig *siteAppRequestPayload `json:"app_config"`
+		}
 		if err := decodeJSON(r, &req); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		prevSite, hasPrevSite := s.engine.findStoredSite(domain)
+		prevApp, _ := s.engine.store.GetSiteApp(domain)
+		if !hasPrevSite && prevApp == nil {
+			writeErr(w, http.StatusNotFound, "virtual host tidak ditemukan")
+			return
+		}
+
 		req.Domain = domain
-		if err := s.engine.CreateSite(req); err != nil {
+		if len(req.ServerAliases) == 0 {
+			req.ServerAliases = s.engine.existingSiteAliases(domain)
+		}
+
+		effectiveFramework := strings.ToLower(strings.TrimSpace(req.Framework))
+		if effectiveFramework == "" && hasPrevSite {
+			effectiveFramework = strings.ToLower(strings.TrimSpace(prevSite.Framework))
+		}
+		req.Framework = effectiveFramework
+
+		effectivePort := req.ProxyPort
+		if effectivePort <= 0 && site.UsesReverseProxy(effectiveFramework) {
+			if prevApp != nil && prevApp.Port > 0 {
+				effectivePort = prevApp.Port
+			} else if hasPrevSite && prevSite.ProxyPort > 0 {
+				effectivePort = prevSite.ProxyPort
+			} else if store.IsManagedAppFramework(effectiveFramework) {
+				candidateDir := strings.TrimSpace(req.RootPath)
+				if candidateDir == "" && hasPrevSite {
+					candidateDir = prevSite.RootPath
+				}
+				if envPort := s.engine.DetectProjectEnvPort(candidateDir); envPort > 0 && s.engine.ValidateSiteProxyTarget(effectiveFramework, envPort, domain) == nil {
+					effectivePort = envPort
+				} else if freePort, pErr := s.engine.SuggestFreePort(); pErr == nil {
+					effectivePort = freePort
+				}
+			}
+			req.ProxyPort = effectivePort
+		}
+		if err := s.engine.ValidateSiteProxyTarget(effectiveFramework, effectivePort, domain); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+
+		isNextManagedApp := store.IsManagedAppFramework(effectiveFramework)
+		var nextAppOpts ManagedAppOptions
+		var runBuildAfter bool
+		var appChanged bool
+		wasRunning := s.engine.procMgr.IsRunning("app:" + domain)
+
+		if isNextManagedApp {
+			workingDir := strings.TrimSpace(req.RootPath)
+			if workingDir == "" && prevApp != nil {
+				workingDir = prevApp.WorkingDir
+			}
+			if workingDir == "" && hasPrevSite {
+				workingDir = prevSite.RootPath
+			}
+			req.RootPath = workingDir
+
+			buildCmd := ""
+			startCmd := ""
+			autoStart := true
+			useProjectEnv := false
+			if prevApp != nil {
+				buildCmd = prevApp.BuildCommand
+				startCmd = prevApp.StartCommand
+				autoStart = prevApp.AutoStart
+				useProjectEnv = prevApp.UseProjectEnv
+			} else if workingDir != "" {
+				if fi, err := os.Stat(filepath.Join(filepath.Clean(workingDir), ".env")); err == nil && !fi.IsDir() {
+					useProjectEnv = true
+				}
+			}
+			var importProjEnv bool
+			var initialEnvRaw string
+			if req.AppConfig != nil {
+				buildCmd = req.AppConfig.BuildCommand
+				if strings.TrimSpace(req.AppConfig.StartCommand) != "" || prevApp == nil {
+					startCmd = req.AppConfig.StartCommand
+				}
+				if req.AppConfig.AutoStart != nil {
+					autoStart = *req.AppConfig.AutoStart
+				}
+				if req.AppConfig.UseProjectEnv != nil {
+					useProjectEnv = *req.AppConfig.UseProjectEnv
+				}
+				if req.AppConfig.RunBuildNow != nil {
+					runBuildAfter = *req.AppConfig.RunBuildNow && strings.TrimSpace(buildCmd) != ""
+				}
+				importProjEnv = req.AppConfig.ImportProjectEnv
+				initialEnvRaw = req.AppConfig.InitialEnvRaw
+			}
+
+			if strings.TrimSpace(startCmd) == "" {
+				writeErr(w, http.StatusBadRequest, "start_command wajib diisi untuk Managed App")
+				return
+			}
+			cleanDir, err := siteapp.ValidateProjectDir(workingDir)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "working_dir tidak valid: "+err.Error())
+				return
+			}
+			if fi, err := os.Stat(cleanDir); err != nil || !fi.IsDir() {
+				writeErr(w, http.StatusBadRequest, "direktori proyek tidak ditemukan: "+cleanDir)
+				return
+			}
+
+			appChanged = prevApp == nil ||
+				filepath.Clean(prevApp.WorkingDir) != cleanDir ||
+				strings.TrimSpace(prevApp.StartCommand) != strings.TrimSpace(startCmd) ||
+				prevApp.Port != effectivePort ||
+				!strings.EqualFold(prevApp.Runtime, effectiveFramework) ||
+				prevApp.UseProjectEnv != useProjectEnv
+
+			nextAppOpts = ManagedAppOptions{
+				Domain:           domain,
+				Runtime:          effectiveFramework,
+				WorkingDir:       cleanDir,
+				BuildCommand:     buildCmd,
+				StartCommand:     startCmd,
+				Port:             effectivePort,
+				AutoStart:        autoStart,
+				UseProjectEnv:    useProjectEnv,
+				ImportProjectEnv: importProjEnv,
+				InitialEnvRaw:    initialEnvRaw,
+				StartNow:         !runBuildAfter && ((appChanged && wasRunning) || (prevApp == nil && autoStart)),
+			}
+		}
+
+		wasManagedApp := prevApp != nil || (hasPrevSite && store.IsManagedAppFramework(prevSite.Framework))
+		if wasManagedApp && !isNextManagedApp {
+			_ = s.engine.StopApp(domain)
+			_ = s.engine.store.DeleteSiteApp(domain)
+		}
+
+		req.SkipHosts = true
+		if err := s.engine.CreateSite(req.CreateSiteOptions); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
+		resp := map[string]any{"status": "updated"}
+		if isNextManagedApp {
+			if _, err := s.engine.UpsertManagedAppWithOptions(nextAppOpts); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if runBuildAfter {
+				tid, bErr := s.engine.runner.StartNativeTask("build "+domain, func(ctx context.Context, cb func(string)) error {
+					return s.engine.BuildAndRestartApp(ctx, cb, domain, true)
+				})
+				if bErr != nil {
+					resp["build_error"] = bErr.Error()
+				} else {
+					resp["build_task_id"] = tid
+				}
+			}
+		}
+
+		if s.engine.cfMgr != nil {
+			_ = s.engine.cfMgr.SyncSiteExposure(domain)
+		}
+		if view, ok := s.engine.GetSiteView(domain); ok {
+			resp["site"] = view
+		}
+		writeJSON(w, http.StatusOK, resp)
 	case http.MethodDelete:
 		if err := s.engine.DeleteSite(domain); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -593,14 +811,23 @@ func (s *Server) handleSiteSSL(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleInspectSiteDir(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	var req struct {
+		Path       string `json:"path"`
 		WorkingDir string `json:"working_dir"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, err := siteapp.InspectDirectory(req.WorkingDir)
+	target := strings.TrimSpace(req.Path)
+	if target == "" {
+		target = strings.TrimSpace(req.WorkingDir)
+	}
+	res, err := siteapp.InspectDirectory(target)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -625,11 +852,24 @@ func (s *Server) handleInspectSiteDir(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	port, _ := s.engine.SuggestFreePort()
+	suggestedPort := res.DetectedPortHint
+	portConflictHint := ""
+	if suggestedPort > 0 {
+		if vErr := s.engine.ValidateSiteProxyTarget("nodejs", suggestedPort, ""); vErr != nil {
+			portConflictHint = vErr.Error()
+			suggestedPort = 0
+		}
+	}
+	if suggestedPort <= 0 {
+		if p, pErr := s.engine.SuggestFreePort(); pErr == nil {
+			suggestedPort = p
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"inspect":            res,
-		"suggested_port":     port,
+		"suggested_port":     suggestedPort,
 		"suggested_run_user": "local",
+		"port_conflict_hint": portConflictHint,
 	})
 }
 
@@ -650,6 +890,10 @@ func (s *Server) handleSiteRunUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSiteAppAction(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	var req struct {
 		Domain string `json:"domain"`
 		Action string `json:"action"`
@@ -658,65 +902,79 @@ func (s *Server) handleSiteAppAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var err error
-	switch req.Action {
-	case "start":
-		err = s.engine.StartApp(req.Domain)
-	case "stop":
-		err = s.engine.StopApp(req.Domain)
-	case "restart":
-		err = s.engine.RestartApp(req.Domain)
-	default:
-		writeErr(w, http.StatusBadRequest, "aksi app tidak valid")
-		return
-	}
+	st, err := s.engine.ControlApp(req.Domain, req.Action)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     "ok",
+		"app_status": st,
+	})
 }
 
 func (s *Server) handleSiteAppBuild(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	var req struct {
-		Domain string `json:"domain"`
+		Domain  string `json:"domain"`
+		Restart *bool  `json:"restart"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	tid, err := s.engine.runner.StartNativeTask("build "+req.Domain, func(ctx context.Context, cb func(string)) error {
-		return s.engine.BuildApp(ctx, cb, req.Domain)
+	cleanDom := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(req.Domain), "."))
+	app, err := s.engine.store.GetSiteApp(cleanDom)
+	if err != nil || app == nil {
+		writeErr(w, http.StatusNotFound, "aplikasi terkelola tidak ditemukan")
+		return
+	}
+	if strings.TrimSpace(app.BuildCommand) == "" {
+		writeErr(w, http.StatusBadRequest, "build_command kosong untuk "+cleanDom)
+		return
+	}
+	restartAfter := true
+	if req.Restart != nil {
+		restartAfter = *req.Restart
+	}
+	tid, err := s.engine.runner.StartNativeTask("build "+cleanDom, func(ctx context.Context, cb func(string)) error {
+		return s.engine.BuildAndRestartApp(ctx, cb, cleanDom, restartAfter)
 	})
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"status": "queued", "task_id": tid})
+	writeJSON(w, http.StatusAccepted, map[string]any{"status": "started", "task_id": tid})
 }
 
 func (s *Server) handleSiteAppEnv(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-		dom := r.URL.Query().Get("domain")
-		app, err := s.engine.store.GetSiteApp(dom)
+	switch r.Method {
+	case http.MethodGet:
+		dom := strings.TrimSpace(r.URL.Query().Get("domain"))
+		if dom == "" {
+			writeErr(w, http.StatusBadRequest, "domain wajib diisi")
+			return
+		}
+		envFile, useProjEnv, entries, raw, err := s.engine.GetAppEnv(dom)
 		if err != nil {
 			writeErr(w, http.StatusNotFound, err.Error())
 			return
 		}
-		entries, raw, _ := siteapp.ReadEnvFile(app.EnvFile)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"env_file":        app.EnvFile,
-			"use_project_env": app.UseProjectEnv,
+			"domain":          dom,
+			"env_file":        envFile,
+			"use_project_env": useProjEnv,
 			"entries":         entries,
 			"raw":             raw,
 		})
-		return
-	}
-	if r.Method == http.MethodPost {
+	case http.MethodPut, http.MethodPost:
 		var req struct {
 			Domain  string             `json:"domain"`
 			Entries []siteapp.EnvEntry `json:"entries"`
-			Raw     string             `json:"raw"`
+			Raw     *string            `json:"raw"`
 			Mode    string             `json:"mode"`
 			Restart bool               `json:"restart"`
 		}
@@ -724,64 +982,90 @@ func (s *Server) handleSiteAppEnv(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		app, err := s.engine.store.GetSiteApp(req.Domain)
-		if err != nil {
-			writeErr(w, http.StatusNotFound, err.Error())
+		if strings.TrimSpace(req.Domain) == "" {
+			writeErr(w, http.StatusBadRequest, "domain wajib diisi")
 			return
 		}
-		if req.Mode == "raw" {
-			err = os.WriteFile(app.EnvFile, []byte(req.Raw), 0644)
-		} else {
-			serialized, sErr := siteapp.SerializeEnvEntries(req.Entries)
-			if sErr != nil {
-				err = sErr
-			} else {
-				err = os.WriteFile(app.EnvFile, []byte(serialized), 0600)
-			}
-		}
+		res, err := s.engine.SaveAppEnv(req.Domain, req.Entries, req.Raw, req.Mode, req.Restart)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if req.Restart {
-			_ = s.engine.RestartApp(req.Domain)
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
-		return
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":      "saved",
+			"env_file":    res.EnvFile,
+			"entries":     res.Entries,
+			"raw":         res.Raw,
+			"restarted":   res.Restarted,
+			"port_synced": res.PortSynced,
+			"app_status":  s.engine.appRuntimeSnapshot(req.Domain, nil),
+		})
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
-	writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 }
 
 func (s *Server) handleSiteAppLogs(w http.ResponseWriter, r *http.Request) {
-	dom := r.URL.Query().Get("domain")
+	dom := strings.TrimSpace(r.URL.Query().Get("domain"))
 	lines, _ := strconv.Atoi(r.URL.Query().Get("lines"))
-	writeJSON(w, http.StatusOK, map[string]string{
-		"logs": s.engine.ReadAppLogs(dom, lines),
+	cleanDom := strings.ToLower(strings.TrimSuffix(dom, "."))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"domain":       cleanDom,
+		"service_name": "wdev-app-" + cleanDom,
+		"logs":         s.engine.ReadAppLogs(cleanDom, lines),
 	})
 }
 
 func (s *Server) handleSiteAppLogsStream(w http.ResponseWriter, r *http.Request) {
-	dom := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("domain")))
-	ch, ok := s.engine.procMgr.SubscribeLogs(r.Context(), "app:"+dom)
-	if !ok {
-		writeErr(w, http.StatusNotFound, "aplikasi tidak sedang berjalan")
+	dom := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(r.URL.Query().Get("domain")), "."))
+	if dom == "" {
+		writeErr(w, http.StatusBadRequest, "domain wajib diisi")
 		return
 	}
+	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	if tail <= 0 {
+		tail = 120
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
 	flusher, _ := w.(http.Flusher)
+
+	writeEvent := func(typ, msg string) {
+		b, _ := json.Marshal(map[string]string{"type": typ, "message": msg})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", string(b))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+
+	ch, ok := s.engine.procMgr.SubscribeLogs(r.Context(), "app:"+dom)
+	if !ok {
+		writeEvent("start", "Log snapshot untuk wdev-app-"+dom+" (proses sedang berhenti)")
+		hist := s.engine.ReadAppLogs(dom, tail)
+		for _, line := range strings.Split(strings.ReplaceAll(hist, "\r\n", "\n"), "\n") {
+			if line != "" {
+				writeEvent("log", line)
+			}
+		}
+		writeEvent("finish", "Aplikasi sedang berhenti")
+		return
+	}
+
+	writeEvent("start", "Terhubung ke live log wdev-app-"+dom)
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.shutdownCh:
+			return
 		case line, open := <-ch:
 			if !open {
+				writeEvent("finish", "Stream log berakhir")
 				return
 			}
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", line)
-			if flusher != nil {
-				flusher.Flush()
-			}
+			writeEvent("log", line)
 		}
 	}
 }

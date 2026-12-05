@@ -294,7 +294,7 @@ func (pm *ProcessManager) Snapshot(key string) ProcessSnapshot {
 		Key:         key,
 		Running:     true,
 		PID:         mp.pid,
-		MemoryBytes: queryProcessMemoryBytes(mp.pid),
+		MemoryBytes: queryProcessTreeMemoryBytes(mp.pid),
 		StartedAt:   mp.startedAt.Format(time.RFC3339),
 	}
 }
@@ -383,6 +383,52 @@ func (mp *managedProcess) appendLine(line string) {
 		default:
 		}
 	}
+}
+
+func queryProcessTreeMemoryBytes(rootPID int) uint64 {
+	if rootPID <= 0 {
+		return 0
+	}
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return queryProcessMemoryBytes(rootPID)
+	}
+	defer windows.CloseHandle(snap)
+
+	var pe windows.ProcessEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	if err := windows.Process32First(snap, &pe); err != nil {
+		return queryProcessMemoryBytes(rootPID)
+	}
+
+	children := make(map[uint32][]uint32)
+	for {
+		if pe.ProcessID != 0 {
+			children[pe.ParentProcessID] = append(children[pe.ParentProcessID], pe.ProcessID)
+		}
+		if err := windows.Process32Next(snap, &pe); err != nil {
+			break
+		}
+	}
+
+	var total uint64
+	visited := make(map[uint32]bool)
+	queue := []uint32{uint32(rootPID)}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if visited[cur] {
+			continue
+		}
+		visited[cur] = true
+		total += queryProcessMemoryBytes(int(cur))
+		for _, ch := range children[cur] {
+			if !visited[ch] {
+				queue = append(queue, ch)
+			}
+		}
+	}
+	return total
 }
 
 func queryProcessMemoryBytes(pid int) uint64 {
